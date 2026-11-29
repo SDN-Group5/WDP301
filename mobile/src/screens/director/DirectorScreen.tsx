@@ -273,6 +273,21 @@ export const DirectorScreen: React.FC<{ navigation: any }> = ({ navigation }) =>
                     <Ionicons name="chevron-forward" size={18} color="#0284C7" />
                   </AnimatedTouchable>
 
+                  {/* Banner Chuyển sang Không gian Quản Lý Chi Nhánh */}
+                  <AnimatedTouchable
+                    onPress={() => navigation.navigate('BranchScreen')}
+                    style={styles.staffScanBanner}
+                  >
+                    <View style={[styles.staffScanBannerIconBox, { backgroundColor: '#0369A1' }]}>
+                      <Ionicons name="storefront" size={22} color="#FFFFFF" />
+                    </View>
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text style={styles.staffScanBannerTitle}>Quản Lý Chi Nhánh (Nghiệp Vụ Cơ Sở)</Text>
+                      <Text style={styles.staffScanBannerSub}>Xem doanh thu cơ sở, tồn kho, lịch trực, chấm công & bảng lương</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color="#0284C7" />
+                  </AnimatedTouchable>
+
                   <View style={styles.kpiRow}>
                     <GradientCard gradientVariant="indigo" style={styles.kpiCard}>
                       <Ionicons name="cart" size={22} color="#FFFFFF" />

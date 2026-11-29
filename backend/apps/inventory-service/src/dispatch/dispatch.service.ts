@@ -498,6 +498,8 @@ export class DispatchService {
     hasControlledDrugs?: boolean | string;
     toBranchId?: string;
     search?: string;
+    page?: number;
+    limit?: number;
   }) {
     const query: any = {};
     if (filter?.status && filter.status !== 'ALL') {
@@ -530,8 +532,19 @@ export class DispatchService {
       ];
     }
 
-    const list = await this.dispatchOrderModel.find(query).sort({ createdAt: -1 }).lean().exec();
-    return { success: true, data: list };
+    // Áp dụng phân trang bắt buộc (mặc định 20, trần tối đa 100) chống tràn tải gói tin Kafka 1MB
+    const page = Math.max(Number(filter?.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(filter?.limit) || 20, 1), 100);
+    const skip = (page - 1) * limit;
+
+    const list = await this.dispatchOrderModel
+      .find(query)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean()
+      .exec();
+    return { success: true, data: list, page, limit };
   }
 
   async getDispatchOrderById(id: string) {
@@ -1735,7 +1748,8 @@ export class DispatchService {
     if (status && ['AVAILABLE', 'IN_USE'].includes(status)) {
       query.status = status;
     }
-    const totes = await this.toteModel.find(query).sort({ toteCode: 1 }).lean().exec();
+    // Giới hạn tối đa 500 bản ghi để tránh tràn tải gói tin Kafka 1MB
+    const totes = await this.toteModel.find(query).sort({ toteCode: 1 }).limit(500).lean().exec();
     return { success: true, data: totes };
   }
 

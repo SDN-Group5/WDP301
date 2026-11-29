@@ -1,17 +1,18 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import api from '../core/api';
 import { dispatchOrderService } from './dispatchOrder.service';
 
-jest.mock('../core/api', () => ({
+vi.mock('../core/api', () => ({
   __esModule: true,
   default: {
-    get: jest.fn(),
-    post: jest.fn(),
+    get: vi.fn(),
+    post: vi.fn(),
   },
 }));
 
 describe('dispatchOrderService (Frontend Web Tier 1)', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
+    vi.clearAllMocks();
   });
 
   // =========================================================================
@@ -19,7 +20,7 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
   // =========================================================================
   describe('[Normal Values]', () => {
     it('lấy danh sách phiếu xuất và bóc tách payload data đúng định dạng', async () => {
-      (api.get as jest.Mock).mockResolvedValueOnce({
+      (api.get as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         data: { data: [{ _id: 'd1', dispatchCode: 'DX-20261111-001' }] },
       });
 
@@ -32,7 +33,7 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
     });
 
     it('gửi yêu cầu tạo phiếu xuất TRANSFER và phê duyệt chuẩn', async () => {
-      (api.post as jest.Mock)
+      (api.post as ReturnType<typeof vi.fn>)
         .mockResolvedValueOnce({ data: { status: 'Accepted' } })
         .mockResolvedValueOnce({ data: { status: 'Accepted' } });
 
@@ -54,7 +55,7 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
     });
 
     it('gửi tạo phiếu xuất đồng bộ qua /api/dispatch-orders/sync và nhận ngay dữ liệu phiếu', async () => {
-      (api.post as jest.Mock).mockResolvedValueOnce({
+      (api.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         data: { success: true, data: { _id: 'd-sync', dispatchCode: 'DO-20261112-0001' } },
       });
 
@@ -71,14 +72,14 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
     });
 
     it('gửi xác nhận xuất bến kèm header X-Idempotency-Key tự sinh', async () => {
-      (api.post as jest.Mock).mockResolvedValueOnce({ data: { status: 'Accepted' } });
+      (api.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: { status: 'Accepted' } });
 
       await dispatchOrderService.confirmDispatch('d1', {
         driverName: 'Nguyễn Văn Tài',
         vehiclePlate: '51D-678.90',
       });
 
-      const [url, body, config] = (api.post as jest.Mock).mock.calls[0];
+      const [url, body, config] = (api.post as ReturnType<typeof vi.fn>).mock.calls[0];
       expect(url).toBe('/api/dispatch-orders/d1/dispatch');
       expect(body.handoverRecipient.driverName).toBe('Nguyễn Văn Tài');
       expect(body.idempotencyKey).toMatch(/^web-disp-/);
@@ -91,7 +92,7 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
   // =========================================================================
   describe('[Boundary Values]', () => {
     it('trả về mảng rỗng khi API listOrders hoặc listTotes trả response null/không có data', async () => {
-      (api.get as jest.Mock)
+      (api.get as ReturnType<typeof vi.fn>)
         .mockResolvedValueOnce({ data: null })
         .mockResolvedValueOnce({ data: { data: [] } });
 
@@ -103,7 +104,7 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
     });
 
     it('hỗ trợ danh sách trả trực tiếp dưới dạng Array ở root response.data', async () => {
-      (api.get as jest.Mock).mockResolvedValueOnce({
+      (api.get as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
         data: [{ _id: 't1', toteCode: 'TOTE-01', status: 'AVAILABLE' }],
       });
 
@@ -118,7 +119,7 @@ describe('dispatchOrderService (Frontend Web Tier 1)', () => {
   // =========================================================================
   describe('[Abnormal Values]', () => {
     it('lan truyền lỗi khi backend từ chối thao tác duyệt hoặc hủy phiếu', async () => {
-      (api.post as jest.Mock)
+      (api.post as ReturnType<typeof vi.fn>)
         .mockRejectedValueOnce(new Error('403 Forbidden: Cần Dược sĩ PIC'))
         .mockRejectedValueOnce(new Error('400 Bad Request: Lý do từ chối trống'));
 

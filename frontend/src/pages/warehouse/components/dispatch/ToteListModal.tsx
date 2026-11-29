@@ -55,7 +55,7 @@ export const ToteListModal: React.FC<ToteListModalProps> = ({
                   <div className="font-mono font-black text-sm text-slate-800">
                     {t.toteCode}
                   </div>
-                  <div className="text-[11px] text-slate-500">{t.name || "Giỏ nhặt"}</div>
+                  <div className="text-[11px] text-slate-500">{t.label || "Giỏ nhặt"}</div>
                   <span
                     className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
                       t.status === "AVAILABLE"
@@ -77,7 +77,7 @@ export const ToteListModal: React.FC<ToteListModalProps> = ({
                   type="button"
                   onClick={() =>
                     onOpenQr({
-                      code: t.barcode || t.toteCode,
+                      code: t.toteCode,
                       title: `Mã QR Giỏ Tote: ${t.toteCode}`,
                       subtitle: "Dán nhãn lên thân giỏ nhựa để nhân viên quét khi bắt đầu nhặt",
                     })

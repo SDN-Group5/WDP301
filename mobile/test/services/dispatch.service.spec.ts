@@ -4,6 +4,13 @@
  * Tuân thủ 3 nhóm giá trị chuẩn: [Normal Values], [Boundary Values], [Abnormal Values]
  */
 
+// Giả lập biến toàn cục __DEV__ và module react-native để tránh lỗi khi chạy Jest trên Node
+(globalThis as any).__DEV__ = true;
+jest.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  NativeModules: {},
+}));
+
 import { DispatchMobileService, generateIdempotencyKey } from '../../src/services/inventory/dispatch.service';
 import { ApiService } from '../../src/services/api.service';
 

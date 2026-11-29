@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -110,8 +111,10 @@ export class DispatchOrderController implements OnModuleInit {
     @Query('hasControlledDrugs') hasControlledDrugs?: string,
     @Query('toBranchId') toBranchId?: string,
     @Query('search') search?: string,
+    @Query('page') page?: number,
+    @Query('limit') limit?: number,
   ) {
-    const hasFilter = Boolean(status || type || isStale || hasControlledDrugs || toBranchId || search);
+    const hasFilter = Boolean(status || type || isStale || hasControlledDrugs || toBranchId || search || page || limit);
     const cacheKey = 'dispatch:orders:list:ALL';
 
     if (!hasFilter && this.cacheManager) {
@@ -128,6 +131,8 @@ export class DispatchOrderController implements OnModuleInit {
       hasControlledDrugs,
       toBranchId,
       search,
+      page: page ? Number(page) : undefined,
+      limit: limit ? Number(limit) : undefined,
     });
 
     if (!hasFilter && this.cacheManager && result) {
@@ -142,6 +147,13 @@ export class DispatchOrderController implements OnModuleInit {
   @Roles('warehouse', 'director', 'head_branch', 'pharmacist', 'admin')
   @ApiOperation({ summary: 'Xem chi tiết phiếu xuất kho theo ID hoặc mã phiếu (Cache-Aside Redis)' })
   async getDispatchOrderById(@Param('id') id: string) {
+    // Kiểm định định dạng tham số: chấp nhận MongoDB ObjectId 24 ký tự hoặc mã phiếu (DSP-...)
+    const isObjectId = /^[0-9a-fA-F]{24}$/.test(id);
+    const isDispatchCode = /^[A-Za-z0-9_-]{3,64}$/.test(id);
+    if (!isObjectId && !isDispatchCode) {
+      throw new BadRequestException('ID hoặc mã phiếu xuất kho không hợp lệ.');
+    }
+
     const cacheKey = `dispatch:orders:detail:${id}`;
     if (this.cacheManager) {
       try {
