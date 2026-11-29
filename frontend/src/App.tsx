@@ -56,11 +56,13 @@ import { MobileAIInspection } from "./pages/warehouse/MobileAIInspection";
 import { WarehouseMapPage } from "./pages/warehouse/WarehouseMapPage";
 import { GspTelemetryDashboard } from "./pages/warehouse/GspTelemetryDashboard";
 import { GoodsReceiptInspectionPage } from "./pages/warehouse/GoodsReceiptInspectionPage";
+import { DispatchOrdersPage } from "./pages/warehouse/DispatchOrdersPage";
 
 // Admin / HQ Pages
 import { Finance } from "./pages/admin/Finance";
 import { Reports } from "./pages/admin/Reports";
 import { Branches } from "./pages/admin/Branches";
+import { BranchEmployeesPage } from "./pages/admin/BranchEmployeesPage";
 import { Employees } from "./pages/admin/Employees";
 import { VoucherManagement } from "./pages/admin/VoucherManagement";
 import { HQApproval } from "./pages/admin/HQApproval";
@@ -169,7 +171,10 @@ export default function App() {
           <Route element={<ProtectedRoute allowedRoles={["director", "head_branch"]} />}>
             <Route path="/director" element={<DirectorLayout />}>
               <Route index element={<DashboardHome />} />
+              <Route path="branches" element={<Branches />} />
+              <Route path="branches/:branchCode/employees" element={<BranchEmployeesPage />} />
               <Route path="approvals" element={<HQApproval />} />
+              <Route path="dispatch-approvals" element={<DispatchOrdersPage mode="DIRECTOR_APPROVAL" />} />
               <Route path="finance" element={<Finance />} />
               <Route path="reports" element={<Reports />} />
               <Route path="rfq" element={<RFQManagement />} />
@@ -192,6 +197,25 @@ export default function App() {
               <Route path="inventory" element={<Inventory />} />
               <Route path="inspector" element={<InspectorDashboard />} />
               <Route path="gpp-sync" element={<GppSyncPage />} />
+
+              {/* Các chức năng Quản lý Chi nhánh được kế thừa cho Ban Giám Đốc */}
+              <Route path="sales" element={<Sales />} />
+              <Route path="employees" element={<BranchEmployees />} />
+              <Route path="certificates" element={<BranchCertificateApproval />} />
+              <Route path="shifts" element={<BranchShiftManagement />} />
+              <Route path="schedule" element={<BranchSchedule />} />
+              <Route path="shift-swaps" element={<BranchShiftSwap />} />
+              <Route path="leave-approvals" element={<BranchLeaveApproval />} />
+              <Route path="attendance-history" element={<BranchAttendanceHistory />} />
+              <Route path="requisitions" element={<BranchRequisition />} />
+              <Route path="receive-transfers" element={<BranchStockReceive />} />
+              <Route path="branch-inventory" element={<BranchInventory />} />
+              <Route path="inventory/checks" element={<InventoryCheck />} />
+              <Route path="inventory/lot-tracking" element={<LotTracking />} />
+              <Route path="transfers" element={<BranchTransfer />} />
+              <Route path="payroll" element={<BranchPayroll />} />
+              <Route path="kpi" element={<PharmacistKpiReport />} />
+              <Route path="kpi-report" element={<PharmacistKpiReport />} />
             </Route>
           </Route>
 
@@ -200,12 +224,14 @@ export default function App() {
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<DashboardHome />} />
               <Route path="branches" element={<Branches />} />
+              <Route path="branches/:branchCode/employees" element={<BranchEmployeesPage />} />
               <Route path="employees" element={<Employees />} />
               <Route path="vouchers" element={<VoucherManagement />} />
               <Route path="marketing/email-campaigns" element={<EmailCampaignListPage />} />
               <Route path="marketing/email-campaigns/new" element={<EmailCampaignPage />} />
               <Route path="marketing/email-campaigns/:id" element={<EmailCampaignPage />} />
               <Route path="approvals" element={<HQApproval />} />
+              <Route path="dispatch-approvals" element={<DispatchOrdersPage mode="DIRECTOR_APPROVAL" />} />
               <Route path="finance" element={<Finance />} />
               <Route path="rfq" element={<RFQManagement />} />
               <Route path="pricing" element={<PriceManagement />} />
@@ -248,6 +274,7 @@ export default function App() {
               <Route path="inventory/export" element={<InventoryHistory type="export" />} />
               <Route path="inventory/dispose" element={<InventoryHistory type="dispose" />} />
               <Route path="inventory/lot-tracking" element={<LotTracking />} />
+              <Route path="inventory/dispatch" element={<Navigate to="/warehouse/inventory/import?tab=dispatch_orders" replace />} />
               <Route path="goods-receipt/mobile-inspection" element={<MobileAIInspection />} />
               <Route path="goods-receipt/inspection" element={<GoodsReceiptInspectionPage />} />
               <Route path="goods-receipt/scan" element={<GoodsReceiptInspectionPage />} />
@@ -265,8 +292,8 @@ export default function App() {
             </Route>
           </Route>
 
-          {/* --- Branch / Quản lý Chi nhánh Routes --- */}
-          <Route element={<ProtectedRoute allowedRoles={["branch"]} />}>
+          {/* --- Branch / Quản lý Chi nhánh Routes (Director/Head Branch cũng được phép truy cập) --- */}
+          <Route element={<ProtectedRoute allowedRoles={["branch", "director", "head_branch"]} />}>
             <Route path="/branch" element={<BranchLayout />}>
               <Route index element={<DashboardHome />} />
               <Route path="sales" element={<Sales />} />
@@ -305,6 +332,7 @@ export default function App() {
               <Route path="ocr-history" element={<OcrHistoryPage />} />
               <Route path="ai-consultation" element={<VoiceConsultHistoryPage />} />
               <Route path="gpp-sync" element={<GppSyncPage />} />
+              <Route path="dispatch-approvals" element={<DispatchOrdersPage mode="PIC_APPROVAL" />} />
               <Route path="reports" element={<Reports />} />
               <Route path="kpi" element={<PharmacistKpiReport />} />
               <Route path="schedule" element={<PharmacistSchedule />} />

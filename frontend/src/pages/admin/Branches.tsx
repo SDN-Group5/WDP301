@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { Loader2, Search, MapPin, Users, Package, AlertTriangle, Clock, X, ChevronRight, Activity, RotateCcw, Building2, Bell, CheckCircle2, UserPlus, Key, Mail, Lock, Copy, Check, Eye, EyeOff } from "lucide-react";
 import { branchService } from "../../services/admin/branch.service";
 import { employeeService, Employee } from "../../services/admin/employee.service";
@@ -33,6 +34,13 @@ interface Branch {
 }
 
 export function Branches() {
+   const navigate = useNavigate();
+   const location = useLocation();
+   const basePath = location.pathname.startsWith("/director") ? "/director" : "/admin";
+   const goToBranchEmployees = (branchCode: string) => {
+      navigate(`${basePath}/branches/${encodeURIComponent(branchCode)}/employees`);
+   };
+
    const [searchTerm, setSearchTerm] = useState("");
    const [branches, setBranches] = useState<Branch[]>([]);
    const [loading, setLoading] = useState(true);
@@ -232,10 +240,18 @@ export function Branches() {
                            </div>
 
                            <div className="mt-5 grid grid-cols-2 gap-3 pt-4 border-t border-slate-100 content-end">
-                              <div className="flex flex-col">
-                                 <span className="text-xs text-slate-500 font-medium font-mono mb-1 flex items-center gap-1"><Users size={12} /> Nhân sự</span>
-                                 <span className="font-bold text-slate-800">{branch.stats?.employees ?? 0} người</span>
-                              </div>
+                              <button
+                                 type="button"
+                                 onClick={(e) => {
+                                    e.stopPropagation();
+                                    goToBranchEmployees(branch.branchCode);
+                                 }}
+                                 title="Bấm để chuyển sang trang xem chi tiết nhân viên"
+                                 className="flex flex-col text-left p-1.5 -m-1.5 rounded-xl hover:bg-blue-50 transition-colors cursor-pointer group/emp"
+                              >
+                                 <span className="text-xs text-slate-500 font-medium font-mono mb-1 flex items-center gap-1 group-hover/emp:text-[#0057cd]"><Users size={12} /> Nhân sự <ChevronRight size={12} /></span>
+                                 <span className="font-bold text-slate-800 group-hover/emp:text-[#0057cd]">{branch.stats?.employees ?? 0} người</span>
+                              </button>
                               <div className="flex flex-col">
                                  <span className="text-xs text-slate-500 font-medium font-mono mb-1 flex items-center gap-1"><Package size={12} /> Tồn kho</span>
                                  <span className="font-bold text-slate-800">{(branch.stats?.totalStock || 0).toLocaleString()} SP</span>
@@ -277,6 +293,10 @@ export function Branches() {
                branch={selectedBranch}
                onClose={() => setSelectedBranch(null)}
                onDelete={handleDelete}
+               onViewEmployees={(branchCode) => {
+                  setSelectedBranch(null);
+                  goToBranchEmployees(branchCode);
+               }}
             />
          )}
 
@@ -305,7 +325,7 @@ export function Branches() {
    );
 }
 
-function BranchDetailModal({ branch, onClose, onDelete }: { branch: Branch, onClose: () => void, onDelete: (id: string) => void }) {
+function BranchDetailModal({ branch, onClose, onDelete, onViewEmployees }: { branch: Branch, onClose: () => void, onDelete: (id: string) => void, onViewEmployees: (branchCode: string) => void }) {
    return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6">
          <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={onClose} />
@@ -414,10 +434,18 @@ function BranchDetailModal({ branch, onClose, onDelete }: { branch: Branch, onCl
                         <Activity size={18} className="text-[#0057cd]" /> Thống kê hoạt động
                      </h3>
                      <div className="grid grid-cols-2 gap-4">
-                        <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
-                           <div className="text-slate-500 text-xs font-semibold mb-1 flex items-center gap-1.5"><Users size={14} /> Nhân sự</div>
+                        <button
+                           type="button"
+                           onClick={() => onViewEmployees(branch.branchCode)}
+                           className="p-3 bg-blue-50/70 hover:bg-blue-100 rounded-xl border border-blue-200 text-left transition-colors cursor-pointer group"
+                        >
+                           <div className="text-[#0057cd] text-xs font-semibold mb-1 flex items-center justify-between">
+                              <span className="flex items-center gap-1.5"><Users size={14} /> Nhân sự</span>
+                              <ChevronRight size={14} className="group-hover:translate-x-0.5 transition-transform" />
+                           </div>
                            <div className="text-xl font-black text-slate-900">{branch.stats.employees}</div>
-                        </div>
+                           <div className="text-[11px] font-bold text-[#0057cd] mt-0.5">Xem danh sách →</div>
+                        </button>
                         <div className="p-3 bg-slate-50 rounded-xl border border-slate-100">
                            <div className="text-slate-500 text-xs font-semibold mb-1 flex items-center gap-1.5"><Package size={14} /> SP Tồn kho</div>
                            <div className="text-xl font-black text-slate-900">{branch.stats.totalStock.toLocaleString()}</div>
