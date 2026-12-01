@@ -2600,5 +2600,70 @@ export class UserService implements OnModuleInit, OnApplicationShutdown {
       .limit(limit)
       .lean();
   }
+
+  /**
+   * Đồng bộ bản ghi user từ auth-service sang wdp301_user (idempotent theo _id).
+   * Dùng $setOnInsert để không ghi đè điểm thưởng hay hồ sơ lâm sàng hiện có.
+   */
+  async syncUserFromAuth(data: {
+    id: string;
+    email: string;
+    fullName?: string;
+    role?: string;
+    phone?: string;
+    avatarUrl?: string;
+    googleId?: string;
+    isActive?: boolean;
+    isEmailVerified?: boolean;
+    isApproved?: string;
+    branchId?: string | null;
+    branchName?: string | null;
+    isBranchPIC?: boolean;
+  }) {
+    if (!data?.id || !Types.ObjectId.isValid(data.id)) {
+      return;
+    }
+
+    const objectId = new Types.ObjectId(data.id);
+    const updateSet: Record<string, any> = {};
+    if (data.avatarUrl) updateSet.avatarUrl = data.avatarUrl;
+    if (data.phone) updateSet.phone = data.phone;
+    if (data.googleId) updateSet.googleId = data.googleId;
+
+    const updateDoc: Record<string, any> = {
+      $setOnInsert: {
+        _id: objectId,
+        email: (data.email || '').toLowerCase().trim(),
+        fullName: data.fullName || 'Người dùng ABC Pharmacy',
+        passwordHash: 'SYNCED_FROM_AUTH',
+        role: data.role || 'user',
+        isActive: data.isActive ?? true,
+        isEmailVerified: data.isEmailVerified ?? true,
+        isApproved: data.isApproved || 'approved',
+        branchId: data.branchId || undefined,
+        branchName: data.branchName || undefined,
+        isBranchPIC: Boolean(data.isBranchPIC),
+        points: 0,
+        accumulatedPoints: 0,
+        tier: 'MEMBER',
+      },
+    };
+    if (Object.keys(updateSet).length > 0) {
+      updateDoc.$set = updateSet;
+    }
+
+    try {
+      await this.userModel.findOneAndUpdate(
+        { _id: objectId },
+        updateDoc,
+        { upsert: true, new: true },
+      ).exec();
+    } catch (err: any) {
+      // Bỏ qua lỗi trùng key nếu user đã tồn tại theo email/phone với _id khác
+      if (err?.code !== 11000) {
+        this.logger.error(`syncUserFromAuth thất bại cho user ${data.id}: ${err.message}`);
+      }
+    }
+  }
 }
 
