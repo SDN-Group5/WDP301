@@ -8,6 +8,14 @@ import { Transport } from '@nestjs/microservices';
 import { exec } from 'child_process';
 import * as os from 'os';
 
+// Chặn crash process API Gateway khi phát sinh Promise rejection hoặc exception ngoài ý muốn
+process.on('unhandledRejection', (reason) => {
+  console.warn('⚠️ [API Gateway] Unhandled Rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('⚠️ [API Gateway] Uncaught Exception:', err);
+});
+
 function checkDiskSpace(): Promise<boolean> {
   return new Promise((resolve) => {
     const isWin = os.platform() === 'win32';
@@ -60,6 +68,9 @@ async function bootstrap() {
           },
           consumer: {
             groupId: 'api-gateway-listener-group',
+            sessionTimeout: 45000,
+            heartbeatInterval: 3000,
+            rebalanceTimeout: 60000,
           },
         },
       });
@@ -170,6 +181,9 @@ async function bootstrap() {
           },
           consumer: {
             groupId: 'api-gw-events-consumer',
+            sessionTimeout: 45000,
+            heartbeatInterval: 3000,
+            rebalanceTimeout: 60000,
           },
         },
       });

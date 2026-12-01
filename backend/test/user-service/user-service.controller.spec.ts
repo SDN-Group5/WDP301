@@ -211,7 +211,7 @@ describe('UserServiceController', () => {
       expect(result).toEqual({ success: true, ...updateData });
     });
 
-    it('Tạo chi nhánh mới với Quản lý mới không cung cấp mật khẩu thì tự động đặt mặc định 123456', async () => {
+    it('Tạo chi nhánh mới với Quản lý mới không cung cấp mật khẩu thì tự động đặt mặc định abccamon', async () => {
       const branchPayload = {
         name: 'ABC Pharmacy - CN10',
         address: '789 Đường KLM',
@@ -237,9 +237,9 @@ describe('UserServiceController', () => {
 
       const res: any = await controller.handleCreateBranch(branchPayload);
       expect(mockUserService.createEmployee).toHaveBeenCalledWith(
-        expect.objectContaining({ password: '123456' }),
+        expect.objectContaining({ password: 'abccamon' }),
       );
-      expect(res.newManagerAccount.password).toBe('123456');
+      expect(res.newManagerAccount.password).toBe('abccamon');
     });
   });
 

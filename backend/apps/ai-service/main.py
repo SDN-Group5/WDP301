@@ -6,20 +6,21 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
+import os
+from dotenv import load_dotenv
+
+# Nạp biến môi trường từ backend/.env trước khi import routers/services
+_backend_env = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
+if os.path.exists(_backend_env):
+    load_dotenv(_backend_env)
+else:
+    load_dotenv()
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import prescription, forecast
 from scripts.index_from_mongo import main as index_db
 from qdrant_client import QdrantClient
-import os
-from dotenv import load_dotenv, find_dotenv
-
-# Try to find .env in current or parent directories (like backend/.env)
-env_path = find_dotenv()
-if env_path:
-    load_dotenv(env_path)
-else:
-    load_dotenv()
 
 app = FastAPI(
     title="AI Prescription & Demand Forecast Service",

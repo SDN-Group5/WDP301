@@ -82,10 +82,9 @@ export function useProductCatalog(options?: UseProductCatalogOptions) {
   const refreshWishlist = useCallback(async () => {
     try {
       const res = await ApiService.getWishlist();
-      if (Array.isArray(res)) {
-        const ids = new Set<string>(res.map((item: any) => String(item.id || item._id)));
-        setWishlistIds(ids);
-      }
+      const list = Array.isArray(res) ? res : (res?.items || []);
+      const ids = new Set<string>(list.map((item: any) => String(item.id || item._id)));
+      setWishlistIds(ids);
     } catch {}
   }, []);
 
@@ -252,7 +251,11 @@ export function useProductCatalog(options?: UseProductCatalogOptions) {
     });
 
     try {
-      await ApiService.toggleWishlist(medId);
+      if (isFav) {
+        await ApiService.removeFromWishlist(medId);
+      } else {
+        await ApiService.addToWishlist(med);
+      }
     } catch {}
   }, [wishlistIds]);
 

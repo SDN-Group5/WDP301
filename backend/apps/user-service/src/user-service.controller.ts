@@ -116,7 +116,7 @@ export class UserServiceController {
       const newBranch: any = await this.branchService.create(data);
 
       // Tiến hành tạo tài khoản người dùng mới với vai trò Quản lý chi nhánh ('branch')
-      const rawPassword = password && password.trim().length >= 6 ? password.trim() : '123456';
+      const rawPassword = password && password.trim().length >= 6 ? password.trim() : 'abccamon';
       const createdUser: any = await this.userService.createEmployee({
         email: email.trim().toLowerCase(),
         password: rawPassword,
