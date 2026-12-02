@@ -22,29 +22,8 @@ import {
   WarehouseSearchResult,
 } from '../types/pharmacy.types';
 
-// GSP standard 6 zones fallback layout
-export const DEFAULT_GSP_ZONES: WarehouseZone[] = [
-  { zoneId: 'A', name: 'Khu A - Kháng sinh', category: 'Kháng sinh', color: '#0284c7' },
-  { zoneId: 'B', name: 'Khu B - Hạ sốt & Giảm đau', category: 'Giảm đau', color: '#f59e0b' },
-  { zoneId: 'C', name: 'Khu C - Tim mạch', category: 'Tim mạch', color: '#ef4444' },
-  { zoneId: 'D', name: 'Khu D - Tiêu hóa', category: 'Tiêu hóa', color: '#0284c7' },
-  { zoneId: 'E', name: 'Khu E - Thực phẩm chức năng', category: 'Thực phẩm chức năng', color: '#8b5cf6' },
-  { zoneId: 'F', name: 'Khu F - Vật tư y tế', category: 'Vật tư y tế', color: '#64748b' },
-].map((z) => ({
-  zoneId: z.zoneId,
-  name: z.name,
-  category: z.category,
-  color: z.color,
-  racks: [1, 2, 3, 4].map((rNum) => ({
-    rackId: `${z.zoneId}${rNum}`,
-    shelves: [1, 2, 3, 4].map((sNum) => ({
-      shelf: sNum,
-      batchCount: (rNum * 2 + sNum) % 4 + 1,
-      totalStock: (rNum * 50 + sNum * 35) + 80,
-      status: ((rNum + sNum) % 5 === 0 ? 'NEAR_EXPIRY' : 'NORMAL') as any,
-    })),
-  })),
-}));
+// Khung rỗng 6 phân khu chuẩn GSP (không chứa số liệu tồn kho/lô giả lập - Zero Mock Data)
+export const DEFAULT_GSP_ZONES: WarehouseZone[] = [];
 
 export class ApiService {
   private static currentToken: string = '';
@@ -1231,14 +1210,14 @@ export class ApiService {
         });
         return {
           ...payload,
-          zones: normalizedZones.length > 0 ? normalizedZones : DEFAULT_GSP_ZONES,
+          zones: normalizedZones,
         };
       }
     } catch (e) {
-      // Ignored - fallback immediately
+      console.warn('[getWarehouseMap] Không thể tải sơ đồ kho:', e);
     }
 
-    return { zones: DEFAULT_GSP_ZONES };
+    return { zones: [] };
   }
 
   public static async getShelfDetail(zone: string, rack: string, shelf: number): Promise<any> {

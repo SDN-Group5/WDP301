@@ -2818,7 +2818,12 @@ export class MedicineService implements OnModuleInit {
 
       const rawZones = await this.batchModel.aggregate(pipeline as any).exec();
       const plannedLocs = this.locationModel
-        ? await this.locationModel.find({ zone: { $in: [...MAIN_WAREHOUSE_ZONES] } }).select('zone rack shelf medicineId').lean().exec()
+        ? await this.locationModel
+            .find({ zone: { $in: [...MAIN_WAREHOUSE_ZONES] } })
+            .select('zone rack shelf medicineId')
+            .limit(2000)
+            .lean()
+            .exec()
         : [];
 
       // Thu thập tất cả medicineId duy nhất để lấy danh mục (category)
@@ -2842,6 +2847,7 @@ export class MedicineService implements OnModuleInit {
         ? await this.medicineModel
             .find({ _id: { $in: Array.from(allMedIds) } })
             .select('_id category')
+            .limit(5000)
             .lean()
             .exec()
         : [];
@@ -3013,12 +3019,13 @@ export class MedicineService implements OnModuleInit {
       // Tách biệt rõ giữa lô kệ chính (MAIN) và Khu Dự Trữ (RESERVE)
       filter['location.slotType'] = isReserveZone ? 'RESERVE' : { $ne: 'RESERVE' };
 
-      const batches = await this.batchModel.find(filter).lean().exec();
+      const batches = await this.batchModel.find(filter).limit(500).lean().exec();
       if (batches.length === 0) return [];
 
       const medicineIds = [...new Set(batches.map(b => b.medicineId))];
       const medicines = await this.medicineModel.find({ _id: { $in: medicineIds } })
         .select('name category unit price')
+        .limit(500)
         .lean().exec();
 
       const medMap = new Map(medicines.map(m => [m._id.toString(), m]));
@@ -3181,11 +3188,11 @@ export class MedicineService implements OnModuleInit {
           { 'location.rack': { $exists: false } },
           { 'location.bin': { $exists: false } },
         ],
-      }).exec();
+      }).limit(1000).exec();
       if (batches.length === 0) return { success: true, message: 'Tất cả lô hàng đã có vị trí.' };
 
       const medicineIds = [...new Set(batches.map(b => b.medicineId))];
-      const medicines = await this.medicineModel.find({ _id: { $in: medicineIds } }).select('name unit category').lean().exec();
+      const medicines = await this.medicineModel.find({ _id: { $in: medicineIds } }).select('name unit category').limit(1000).lean().exec();
       const medMap = new Map(medicines.map(m => [m._id.toString(), m]));
 
       let updatedCount = 0;
@@ -3930,7 +3937,7 @@ export class MedicineService implements OnModuleInit {
         'location.slotType': { $ne: 'RESERVE' },
         stock: { $gt: 0 },
         status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
-      }).select('stock').lean().exec();
+      }).select('stock').limit(500).lean().exec();
       const totalAtBin = existingStockBatches.reduce((sum, b: any) => sum + Number(b.stock || 0), 0);
 
       // Upsert: nếu đã có vị trí cho thuốc này → cập nhật, chưa có → tạo mới

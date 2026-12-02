@@ -18,7 +18,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { ApiService, DEFAULT_GSP_ZONES } from '../../services/api.service';
+import { ApiService } from '../../services/api.service';
 import { HeaderBar } from '../../components/ui/HeaderBar';
 import { GradientCard } from '../../components/ui/GradientCard';
 import { GradientButton } from '../../components/ui/GradientButton';
@@ -73,7 +73,7 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
   const [showStaffIdModal, setShowStaffIdModal] = useState<boolean>(false);
 
   // --- Sơ Đồ Kho Tổng (Warehouse Map) State ---
-  const [warehouseZones, setWarehouseZones] = useState<WarehouseZone[]>(DEFAULT_GSP_ZONES);
+  const [warehouseZones, setWarehouseZones] = useState<WarehouseZone[]>([]);
   const [selectedZoneFilter, setSelectedZoneFilter] = useState<string>('ALL');
   const [selectedShelfForDetail, setSelectedShelfForDetail] = useState<{ zone: string; rack: string; shelf: number } | null>(null);
   const [highlightedTarget, setHighlightedTarget] = useState<string>('');
@@ -244,7 +244,7 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
 
         if (tab === 'MAP') {
           const [mapRes, statsRes] = await Promise.all([
-            ApiService.getWarehouseMap().catch(() => ({ zones: DEFAULT_GSP_ZONES })),
+            ApiService.getWarehouseMap().catch(() => ({ zones: [] })),
             ApiService.getInventoryStats('CENTRAL_WH').catch(() => null),
           ]);
           if (mapRes && mapRes.zones) setWarehouseZones(mapRes.zones);

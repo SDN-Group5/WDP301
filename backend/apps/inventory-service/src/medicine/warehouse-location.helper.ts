@@ -93,6 +93,21 @@ export function resolveCategoryZone(category?: string): string {
 }
 
 /**
+ * Helper chạy query Mongoose an toàn có áp trần .limit() và hỗ trợ mock query trong unit test
+ */
+async function execBoundedLeanFind(
+  query: any,
+  fields: string,
+  maxRows: number,
+  session?: ClientSession | null,
+): Promise<any[]> {
+  if (session && typeof query?.session === 'function') query.session(session);
+  if (typeof query?.select === 'function') query.select(fields);
+  if (typeof query?.limit === 'function') query.limit(maxRows);
+  return typeof query?.lean === 'function' ? query.lean().exec() : query.exec();
+}
+
+/**
  * Đồng bộ trạng thái vật lý (OCCUPIED / EMPTY) trong MedicineLocation
  * dựa trên tổng tồn kho thực tế của các lô MAIN còn hàng tại Kho Tổng (CENTRAL_WH).
  */
@@ -114,19 +129,21 @@ export async function syncBinLocationsStatus(
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const q = batchModel.find({
-      branchId: 'CENTRAL_WH',
-      'location.zone': loc.zone,
-      'location.rack': loc.rack,
-      'location.shelf': shelf,
-      'location.bin': bin,
-      'location.slotType': { $ne: 'RESERVE' },
-      status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
-      stock: { $gt: 0 },
-    });
-    if (session) q.session(session);
-
-    const remainingBatches = await q.select('stock').lean().exec();
+    const remainingBatches = await execBoundedLeanFind(
+      batchModel.find({
+        branchId: 'CENTRAL_WH',
+        'location.zone': loc.zone,
+        'location.rack': loc.rack,
+        'location.shelf': shelf,
+        'location.bin': bin,
+        'location.slotType': { $ne: 'RESERVE' },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+        stock: { $gt: 0 },
+      }),
+      'stock',
+      500,
+      session,
+    );
     const totalStock = remainingBatches.reduce((sum, b: any) => sum + Math.max(0, Number(b.stock || 0)), 0);
     const nextStatus = totalStock > 0 ? 'OCCUPIED' : 'EMPTY';
 
@@ -153,14 +170,17 @@ export async function pickLeastLoadedReserveSlot(
   session?: ClientSession | null,
   excludeKeys: Set<string> = new Set(),
 ): Promise<WarehouseCoord> {
-  const q = batchModel.find({
-    branchId: 'CENTRAL_WH',
-    'location.zone': 'RESERVE',
-    stock: { $gt: 0 },
-    status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
-  });
-  if (session) q.session(session);
-  const existing = await q.select('location').lean().exec();
+  const existing = await execBoundedLeanFind(
+    batchModel.find({
+      branchId: 'CENTRAL_WH',
+      'location.zone': 'RESERVE',
+      stock: { $gt: 0 },
+      status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+    }),
+    'location',
+    5000,
+    session,
+  );
 
   const countMap = new Map<string, number>();
   for (const b of existing as any[]) {
@@ -206,21 +226,25 @@ export async function findAvailableBinOrReserve(
   const preferredZone = resolveCategoryZone(category);
   const zoneOrder = [preferredZone, ...MAIN_WAREHOUSE_ZONES.filter((z) => z !== preferredZone)];
 
-  const locQ = locationModel.find({ zone: { $in: [...MAIN_WAREHOUSE_ZONES] } }).select('zone rack shelf bin');
-  if (session) locQ.session(session);
-  const plannedLocs = await locQ.lean().exec();
+  const plannedLocs = await execBoundedLeanFind(
+    locationModel.find({ zone: { $in: [...MAIN_WAREHOUSE_ZONES] } }),
+    'zone rack shelf bin',
+    2000,
+    session,
+  );
 
-  const batchQ = batchModel
-    .find({
+  const occupiedBatches = await execBoundedLeanFind(
+    batchModel.find({
       branchId: 'CENTRAL_WH',
       'location.zone': { $in: [...MAIN_WAREHOUSE_ZONES] },
       'location.slotType': { $ne: 'RESERVE' },
       stock: { $gt: 0 },
       status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
-    })
-    .select('location');
-  if (session) batchQ.session(session);
-  const occupiedBatches = await batchQ.lean().exec();
+    }),
+    'location',
+    5000,
+    session,
+  );
 
   const takenCoords = new Set<string>();
   for (const l of plannedLocs as any[]) {
