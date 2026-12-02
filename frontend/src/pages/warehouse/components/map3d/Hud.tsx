@@ -74,12 +74,22 @@ export const Hud: React.FC<HudProps> = ({
     zones.forEach((z) => {
       z.racks?.forEach((r: any) => {
         r.shelves?.forEach((s: any) => {
-          if (s.status === 'EXPIRED' || s.status === 'NEAR_EXPIRY' || s.status === 'LOW_STOCK') {
+          // Đồng bộ với 2D: bao gồm cả tầng hỗn hợp có cờ cảnh báo hasExpired / hasNearExpiry / hasLowStock
+          const effectiveStatus: 'EXPIRED' | 'NEAR_EXPIRY' | 'LOW_STOCK' | null =
+            s.status === 'EXPIRED' || s.hasExpired
+              ? 'EXPIRED'
+              : s.status === 'NEAR_EXPIRY' || s.hasNearExpiry
+              ? 'NEAR_EXPIRY'
+              : s.status === 'LOW_STOCK' || s.hasLowStock
+              ? 'LOW_STOCK'
+              : null;
+
+          if (effectiveStatus) {
             list.push({
               zone: z.zone,
               rack: r.rack,
               shelf: s.shelf,
-              status: s.status,
+              status: effectiveStatus,
               totalStock: s.totalStock,
             });
           }

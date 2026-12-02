@@ -12,6 +12,14 @@ import { InventoryTransaction } from '../purchase/schemas/inventory-transaction.
 import { DispatchOrder } from '../dispatch/schemas/dispatch-order.schema';
 import { NationalPharmaService } from '../national-pharma/national-pharma.service';
 import { MedicineMapper } from './medicine.mapper';
+import {
+  DEFAULT_BIN_CAPACITY,
+  LOW_STOCK_RATIO,
+  MAIN_WAREHOUSE_ZONES,
+  RESERVE_RACKS,
+  findAvailableBinOrReserve,
+  syncBinLocationsStatus,
+} from './warehouse-location.helper';
 
 interface StockCheckInput {
   branchId: string;
@@ -49,9 +57,9 @@ export class MedicineService implements OnModuleInit {
       // 1. Fetch all medicines with only _id and stock
       const medicines = await this.medicineModel.find({}, { _id: 1, stock: 1 }).lean().exec();
 
-      // 2. Fetch all active batches with stock > 0
+      // 2. Chỉ lấy các lô ACTIVE còn tồn của Kho Tổng (CENTRAL_WH) để đồng bộ medicines.stock
       const activeBatches = await this.batchModel.find(
-        { status: 'ACTIVE', stock: { $gt: 0 } },
+        { branchId: 'CENTRAL_WH', status: 'ACTIVE', stock: { $gt: 0 } },
         { medicineId: 1, stock: 1 }
       ).lean().exec();
 
@@ -205,19 +213,61 @@ export class MedicineService implements OnModuleInit {
 
       const saved = await newMedicine.save();
 
-      // If initial stock > 0, create an initial batch
+      // Nếu có tồn kho khởi tạo, tự động tìm ô trống chuẩn GSP (không ghi đè nhầm vào A-A1-T1-B1)
       if (initialStock > 0) {
         const expDate = data.expiry_date ? new Date(data.expiry_date) : new Date('2027-12-31');
+        const medIdStr = saved._id.toString();
+        let targetLocation: any = null;
+
+        if (this.locationModel) {
+          const existingLoc = await this.locationModel.findOne({ medicineId: medIdStr }).lean().exec();
+          if (existingLoc) {
+            targetLocation = {
+              zone: existingLoc.zone,
+              rack: existingLoc.rack,
+              shelf: Number(existingLoc.shelf),
+              bin: Number(existingLoc.bin),
+              slotType: 'MAIN' as const,
+            };
+          } else {
+            targetLocation = await findAvailableBinOrReserve(this.batchModel, this.locationModel, category);
+            if (targetLocation.slotType === 'MAIN') {
+              await this.locationModel.findOneAndUpdate(
+                { medicineId: medIdStr },
+                {
+                  $set: {
+                    medicineId: medIdStr,
+                    medicineName: saved.name,
+                    unit: saved.unit || 'Hộp',
+                    zone: targetLocation.zone,
+                    rack: targetLocation.rack,
+                    shelf: targetLocation.shelf,
+                    bin: targetLocation.bin,
+                    binStatus: 'OCCUPIED',
+                  },
+                },
+                { upsert: true, new: true },
+              ).exec();
+            }
+          }
+        }
+
         await this.batchModel.create({
-          medicineId: saved._id.toString(),
-          batchNo: `INIT-${saved.sku || saved._id.toString().substring(0, 6)}`,
+          medicineId: medIdStr,
+          branchId: 'CENTRAL_WH',
+          batchNo: `INIT-${saved.sku || medIdStr.substring(0, 6)}`,
           expDate,
           mfgDate: new Date(),
           stock: initialStock,
           importPrice: Math.round(price * 0.7),
           supplierId: data.supplierId || null,
           status: 'ACTIVE',
+          ...(targetLocation ? { location: targetLocation } : {}),
         });
+
+        if (this.locationModel && targetLocation?.slotType === 'MAIN') {
+          await syncBinLocationsStatus(this.batchModel, this.locationModel, [targetLocation]);
+        }
       }
 
       this.logger.log(`[createMedicine] Successfully created medicine with ID: ${saved._id}`);
@@ -1366,6 +1416,9 @@ export class MedicineService implements OnModuleInit {
 
         if (!isBranchBatch) {
           await this.syncMedicineStock(batch.medicineId);
+          if (this.locationModel && batch.location) {
+            await syncBinLocationsStatus(this.batchModel, this.locationModel, [batch.location]);
+          }
         }
 
         // Tự động liên thông CSDL Dược Quốc gia (BPMN 3 - Xuất hủy thuốc hết hạn theo Thông tư 11/2025)
@@ -1419,6 +1472,9 @@ export class MedicineService implements OnModuleInit {
 
         if (!isBranchBatch) {
           await this.syncMedicineStock(batch.medicineId);
+          if (this.locationModel && batch.location) {
+            await syncBinLocationsStatus(this.batchModel, this.locationModel, [batch.location]);
+          }
         }
 
         // Tự động liên thông CSDL Dược Quốc gia (BPMN 3 - Xuất trả nhà cung cấp)
@@ -1523,6 +1579,7 @@ export class MedicineService implements OnModuleInit {
 
   private async syncMedicineStock(medicineId: string) {
     const activeBatches = await this.batchModel.find({
+      branchId: 'CENTRAL_WH',
       medicineId,
       status: 'ACTIVE',
       stock: { $gt: 0 }
@@ -1829,6 +1886,7 @@ export class MedicineService implements OnModuleInit {
     }
 
     const seen = new Set<string>();
+    const touchedLocations: any[] = [];
     for (const item of current.items) {
       const batch = await this.resolveInventoryCheckBatch(branchId, item, session);
       const batchId = batch._id.toString();
@@ -1849,6 +1907,9 @@ export class MedicineService implements OnModuleInit {
         await batch.save({ session });
       } else {
         await batch.save();
+      }
+      if ((batch as any).location) {
+        touchedLocations.push((batch as any).location);
       }
       const txn = new this.txnModel({
         type: 'ADJUSTMENT',
@@ -1875,6 +1936,9 @@ export class MedicineService implements OnModuleInit {
     const medicineIds = new Set(current.items.map(item => item.medicineId));
     for (const medicineId of medicineIds) {
       await this.syncStockAfterCheck(medicineId, branchId, session);
+    }
+    if (this.normalizeBranchCode(branchId) === 'CENTRAL_WH' && this.locationModel && touchedLocations.length > 0) {
+      await syncBinLocationsStatus(this.batchModel, this.locationModel, touchedLocations, session);
     }
     current.status = 'COMPLETED';
     current.approvedBy = approvedBy;
@@ -2554,15 +2618,21 @@ export class MedicineService implements OnModuleInit {
         {
           $match: {
             branchId: 'CENTRAL_WH',
-            status: { $in: ['ACTIVE', 'EXPIRED'] }
+            status: { $in: ['ACTIVE', 'EXPIRED', 'QUARANTINED'] }
           }
         },
         {
           $group: {
             _id: {
-              zone: { $ifNull: ['$location.zone', 'A'] },
+              zone: {
+                $cond: [
+                  { $eq: ['$location.slotType', 'RESERVE'] },
+                  'RESERVE',
+                  { $ifNull: ['$location.zone', 'A'] }
+                ]
+              },
               rack: { $ifNull: ['$location.rack', 'A1'] },
-              shelf: { $ifNull: ['$location.shelf', 1] }
+              shelf: { $toInt: { $ifNull: ['$location.shelf', 1] } }
             },
             totalStock: { $sum: '$stock' },
             batchCount: { $sum: 1 },
@@ -2598,13 +2668,57 @@ export class MedicineService implements OnModuleInit {
                 ]
               }
             },
+            nearExpiryStock: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $gt: ['$stock', 0] },
+                      { $ne: ['$expDate', null] },
+                      { $gte: ['$expDate', today] },
+                      { $lte: ['$expDate', ninetyDaysFromNow] }
+                    ]
+                  },
+                  '$stock',
+                  0
+                ]
+              }
+            },
+            quarantinedBatchCount: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $gt: ['$stock', 0] },
+                      { $eq: ['$status', 'QUARANTINED'] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            },
+            quarantinedStock: {
+              $sum: {
+                $cond: [
+                  {
+                    $and: [
+                      { $gt: ['$stock', 0] },
+                      { $eq: ['$status', 'QUARANTINED'] }
+                    ]
+                  },
+                  '$stock',
+                  0
+                ]
+              }
+            },
             lowStockBatchCount: {
               $sum: {
                 $cond: [
                   {
                     $and: [
                       { $gt: ['$stock', 0] },
-                      { $lt: ['$stock', 20] },
+                      { $lt: ['$stock', Math.round(DEFAULT_BIN_CAPACITY * LOW_STOCK_RATIO)] },
                       {
                         $or: [
                           { $eq: ['$expDate', null] },
@@ -2639,6 +2753,7 @@ export class MedicineService implements OnModuleInit {
                   {
                     $and: [
                       { $gt: ['$stock', 0] },
+                      { $ne: ['$status', 'QUARANTINED'] },
                       {
                         $or: [
                           { $eq: ['$expDate', null] },
@@ -2667,9 +2782,12 @@ export class MedicineService implements OnModuleInit {
                 totalStock: '$totalStock',
                 activeStock: '$activeStock',
                 expiredStock: '$expiredStock',
+                nearExpiryStock: '$nearExpiryStock',
+                quarantinedStock: '$quarantinedStock',
                 batchCount: '$batchCount',
                 expiredBatchCount: '$expiredBatchCount',
                 nearExpiryBatchCount: '$nearExpiryBatchCount',
+                quarantinedBatchCount: '$quarantinedBatchCount',
                 lowStockBatchCount: '$lowStockBatchCount',
                 minExpDate: '$minExpDate',
                 medicineIds: '$medicineIds'
@@ -2699,6 +2817,9 @@ export class MedicineService implements OnModuleInit {
       ];
 
       const rawZones = await this.batchModel.aggregate(pipeline as any).exec();
+      const plannedLocs = this.locationModel
+        ? await this.locationModel.find({ zone: { $in: [...MAIN_WAREHOUSE_ZONES] } }).select('zone rack shelf medicineId').lean().exec()
+        : [];
 
       // Thu thập tất cả medicineId duy nhất để lấy danh mục (category)
       const allMedIds = new Set<string>();
@@ -2712,6 +2833,9 @@ export class MedicineService implements OnModuleInit {
             }
           });
         });
+      });
+      plannedLocs.forEach((loc: any) => {
+        if (loc.medicineId) allMedIds.add(String(loc.medicineId));
       });
 
       const medDocs = allMedIds.size > 0
@@ -2729,6 +2853,16 @@ export class MedicineService implements OnModuleInit {
         }
       });
 
+      // Gom category quy hoạch theo (zone-rack-shelf) để các tầng trống vẫn giữ được danh mục
+      const plannedShelfCatsMap = new Map<string, Set<string>>();
+      plannedLocs.forEach((loc: any) => {
+        const cat = medCategoryMap.get(String(loc.medicineId));
+        if (!cat) return;
+        const k = `${loc.zone}-${loc.rack}-${Number(loc.shelf)}`;
+        if (!plannedShelfCatsMap.has(k)) plannedShelfCatsMap.set(k, new Set<string>());
+        plannedShelfCatsMap.get(k)!.add(cat);
+      });
+
       // Định nghĩa tên khu theo chuẩn GSP
       const zoneLabels: Record<string, string> = {
         'A': 'Khu A',
@@ -2740,36 +2874,73 @@ export class MedicineService implements OnModuleInit {
         'RESERVE': 'Khu Dự Trữ'
       };
 
-      // Xử lý status và categories cho từng shelf và sắp xếp
-      const zones = rawZones.map((z: any) => {
-        // Sort racks
-        z.racks.sort((a: any, b: any) => String(a.rack).localeCompare(String(b.rack)));
-        z.racks.forEach((r: any) => {
-          // Sort shelves
-          r.shelves.sort((a: any, b: any) => a.shelf - b.shelf);
-          r.shelves.forEach((s: any) => {
+      const createEmptyShelf = (zoneCode: string, rackCode: string, shelfNum: number) => ({
+        shelf: shelfNum,
+        totalStock: 0,
+        activeStock: 0,
+        expiredStock: 0,
+        nearExpiryStock: 0,
+        quarantinedStock: 0,
+        batchCount: 0,
+        expiredBatchCount: 0,
+        nearExpiryBatchCount: 0,
+        quarantinedBatchCount: 0,
+        lowStockBatchCount: 0,
+        status: 'EMPTY',
+        categories: Array.from(plannedShelfCatsMap.get(`${zoneCode}-${rackCode}-${shelfNum}`) || []),
+        hasExpired: false,
+        hasNearExpiry: false,
+        hasLowStock: false,
+        hasQuarantined: false,
+      });
+
+      const rawZoneMap = new Map<string, any>();
+      rawZones.forEach((z: any) => rawZoneMap.set(String(z.zone), z));
+
+      const orderedZoneCodes = [
+        ...MAIN_WAREHOUSE_ZONES,
+        'RESERVE',
+        ...Array.from(rawZoneMap.keys()).filter(
+          (zc) => !MAIN_WAREHOUSE_ZONES.includes(zc as any) && zc !== 'RESERVE',
+        ),
+      ];
+
+      // Xử lý status, categories và pad đủ 4 kệ x 4 tầng cho từng khu
+      const zones = orderedZoneCodes.map((zoneCode) => {
+        const z = rawZoneMap.get(zoneCode) || { zone: zoneCode, racks: [] };
+        const rackMap = new Map<string, any>();
+
+        (z.racks || []).forEach((r: any) => {
+          const shelfMap = new Map<number, any>();
+          (r.shelves || []).forEach((s: any) => {
+            const shelfNum = Number(s.shelf || 1);
             const hasExpired = (s.expiredBatchCount || 0) > 0;
             const hasNearExpiry = (s.nearExpiryBatchCount || 0) > 0;
             const hasLowStock = (s.lowStockBatchCount || 0) > 0;
+            const hasQuarantined = (s.quarantinedBatchCount || 0) > 0;
+
+            s.shelf = shelfNum;
             s.hasExpired = hasExpired;
             s.hasNearExpiry = hasNearExpiry;
             s.hasLowStock = hasLowStock;
+            s.hasQuarantined = hasQuarantined;
 
-            // Phương án 1: Nếu còn thuốc bình thường thì giữ nền NORMAL, gắn badge cảnh báo
-            if (s.totalStock === 0) {
+            if ((s.totalStock || 0) === 0) {
               s.status = 'EMPTY';
-            } else if (s.activeStock === 0 && s.expiredStock > 0) {
-              // 100% thuốc trên kệ đã hết hạn -> Nhuộm đỏ
+            } else if ((s.activeStock || 0) === 0 && (s.expiredStock || 0) > 0) {
               s.status = 'EXPIRED';
-            } else if ((s.activeStock || 0) < 50 && s.activeStock > 0) {
+            } else if ((s.activeStock || 0) === 0 && (s.quarantinedStock || 0) > 0) {
+              s.status = 'QUARANTINED';
+            } else if ((s.activeStock || 0) > 0 && (s.activeStock || 0) < 50) {
               s.status = 'LOW_STOCK';
+            } else if (hasNearExpiry && (s.nearExpiryStock || 0) >= (s.activeStock || 0) && (s.activeStock || 0) > 0) {
+              // Toàn bộ tồn khả dụng trên tầng đang cận hạn -> hiện màu cam cảnh báo
+              s.status = 'NEAR_EXPIRY';
             } else {
-              // Kệ vẫn còn thuốc khả dụng tốt -> NORMAL (Nền xanh)
               s.status = 'NORMAL';
             }
 
-            // Gán danh mục cho shelf
-            const shelfCats = new Set<string>();
+            const shelfCats = new Set<string>(plannedShelfCatsMap.get(`${zoneCode}-${r.rack}-${shelfNum}`) || []);
             if (Array.isArray(s.medicineIds)) {
               s.medicineIds.forEach((id: any) => {
                 const cat = medCategoryMap.get(String(id));
@@ -2778,41 +2949,43 @@ export class MedicineService implements OnModuleInit {
             }
             s.categories = Array.from(shelfCats);
             delete s.medicineIds;
+            shelfMap.set(shelfNum, s);
           });
+
+          const fullShelves = [1, 2, 3, 4].map(
+            (shelfNum) => shelfMap.get(shelfNum) || createEmptyShelf(zoneCode, r.rack, shelfNum),
+          );
+          rackMap.set(String(r.rack), { rack: String(r.rack), rackId: String(r.rack), shelves: fullShelves });
         });
 
-        // Đảm bảo Khu Dự Trữ RESERVE có đầy đủ 4 kệ: RES1, RES2, RES3, RES4
-        if (z.zone === 'RESERVE') {
-          const existingRacks = new Set(z.racks.map((r: any) => String(r.rack)));
-          for (const resRack of ['RES1', 'RES2', 'RES3', 'RES4']) {
-            if (!existingRacks.has(resRack)) {
-              z.racks.push({
-                rack: resRack,
-                shelves: [1, 2, 3, 4].map((shelfNum) => ({
-                  shelf: shelfNum,
-                  totalStock: 0,
-                  activeStock: 0,
-                  expiredStock: 0,
-                  batchCount: 0,
-                  expiredBatchCount: 0,
-                  nearExpiryBatchCount: 0,
-                  lowStockBatchCount: 0,
-                  status: 'EMPTY',
-                  categories: [],
-                  hasExpired: false,
-                  hasNearExpiry: false,
-                  hasLowStock: false,
-                })),
-              });
-            }
+        const expectedRacks =
+          zoneCode === 'RESERVE'
+            ? [...RESERVE_RACKS]
+            : MAIN_WAREHOUSE_ZONES.includes(zoneCode as any)
+            ? [1, 2, 3, 4].map((n) => `${zoneCode}${n}`)
+            : [];
+
+        for (const expectedRack of expectedRacks) {
+          if (!rackMap.has(expectedRack)) {
+            rackMap.set(expectedRack, {
+              rack: expectedRack,
+              rackId: expectedRack,
+              shelves: [1, 2, 3, 4].map((shelfNum) => createEmptyShelf(zoneCode, expectedRack, shelfNum)),
+            });
           }
-          z.racks.sort((a: any, b: any) => String(a.rack).localeCompare(String(b.rack)));
         }
 
+        const racks = Array.from(rackMap.values()).sort((a: any, b: any) =>
+          String(a.rack).localeCompare(String(b.rack)),
+        );
+        const label = zoneLabels[zoneCode] || `Khu ${zoneCode}`;
+
         return {
-          zone: z.zone,
-          label: zoneLabels[z.zone] || `Khu ${z.zone}`,
-          racks: z.racks
+          zone: zoneCode,
+          zoneId: zoneCode,
+          label,
+          name: label,
+          racks,
         };
       });
 
@@ -2828,33 +3001,19 @@ export class MedicineService implements OnModuleInit {
       this.logger.log(`Fetching shelf detail: Zone=${zone}, Rack=${rack}, Shelf=${shelf}`);
 
       const shelfNum = Number(shelf);
+      const isReserveZone = zone === 'RESERVE';
       const filter: any = {
+        branchId: 'CENTRAL_WH',
         'location.zone': zone,
         'location.rack': rack,
         'location.shelf': { $in: [shelfNum, String(shelf)] },
-        stock: { $gte: 0 },
-        status: { $nin: ['REMOVED', 'DELETED'] },
+        stock: { $gt: 0 },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
       };
-      // Đối với các khu kệ thông thường (A, B, C, D, E, F), chấp nhận mọi lô không thuộc RESERVE
-      if (zone !== 'RESERVE') {
-        filter['location.slotType'] = { $ne: 'RESERVE' };
-      }
+      // Tách biệt rõ giữa lô kệ chính (MAIN) và Khu Dự Trữ (RESERVE)
+      filter['location.slotType'] = isReserveZone ? 'RESERVE' : { $ne: 'RESERVE' };
 
-      let batches = await this.batchModel.find(filter).lean().exec();
-
-      // Nếu tầng kệ A-A1-1 không tìm thấy do lô chưa gắn tọa độ vị trí trong DB, tự động đối soát các lô chưa gán vị trí (đồng bộ với Warehouse Map)
-      if (batches.length === 0 && zone === 'A' && rack === 'A1' && shelfNum === 1) {
-        batches = await this.batchModel.find({
-          $or: [
-            { location: { $exists: false } },
-            { location: null },
-            { 'location.zone': { $exists: false } },
-          ],
-          stock: { $gt: 0 },
-          status: { $nin: ['REMOVED', 'DELETED'] },
-        }).limit(10).lean().exec();
-      }
-
+      const batches = await this.batchModel.find(filter).lean().exec();
       if (batches.length === 0) return [];
 
       const medicineIds = [...new Set(batches.map(b => b.medicineId))];
@@ -2867,7 +3026,7 @@ export class MedicineService implements OnModuleInit {
       const ninetyDaysFromNow = new Date();
       ninetyDaysFromNow.setDate(today.getDate() + 90);
 
-      // GROUP BY BIN: Kệ thông thường mỗi thùng 1 thuốc.
+      // GROUP BY BIN: Kệ chính mỗi thùng 1 thuốc; Khu Dự Trữ tách rõ từng thuốc trong cùng 1 thùng
       const binMap = new Map<string, {
         bin: number;
         medicineId: string;
@@ -2887,7 +3046,7 @@ export class MedicineService implements OnModuleInit {
         const binNo: number = b.location?.bin || 1;
         const med = medMap.get(b.medicineId?.toString());
         const expDate = new Date(b.expDate);
-        const mapKey = `${binNo}`;
+        const mapKey = isReserveZone ? `${binNo}-${b.medicineId?.toString() || ''}` : `${binNo}`;
 
         // Tính trạng thái của từng lô riêng biệt
         const batchExpDate = new Date(b.expDate);
@@ -2901,7 +3060,7 @@ export class MedicineService implements OnModuleInit {
           batchStatus = 'EXPIRED';
         } else if (batchExpDate <= ninetyDaysFromNow) {
           batchStatus = 'NEAR_EXPIRY';
-        } else if (b.stock < 20) {
+        } else if (b.stock < Math.round(DEFAULT_BIN_CAPACITY * LOW_STOCK_RATIO)) {
           batchStatus = 'LOW_STOCK';
         }
 
@@ -2955,14 +3114,17 @@ export class MedicineService implements OnModuleInit {
         const expDate = binInfo.nearestExpDate;
         const timeDiff = expDate.getTime() - today.getTime();
         const daysUntilExpiry = Math.ceil(timeDiff / (1000 * 3600 * 24));
+        const allQuarantined = binInfo.batches.length > 0 && binInfo.batches.every((b) => b.status === 'QUARANTINED');
         let status = 'ACTIVE';
         if (binInfo.totalStock === 0) {
           status = 'OUT_OF_STOCK';
+        } else if (allQuarantined) {
+          status = 'QUARANTINED';
         } else if (expDate < today) {
           status = 'EXPIRED';
         } else if (expDate <= ninetyDaysFromNow) {
           status = 'NEAR_EXPIRY';
-        } else if (binInfo.totalStock < 20) {
+        } else if (binInfo.totalStock < Math.round(DEFAULT_BIN_CAPACITY * LOW_STOCK_RATIO)) {
           status = 'LOW_STOCK';
         }
 
@@ -3009,45 +3171,70 @@ export class MedicineService implements OnModuleInit {
   async syncLocations() {
     try {
       this.logger.log('Starting location synchronization for all batches...');
-      const batches = await this.batchModel.find({ location: { $exists: false } }).exec();
+      const batches = await this.batchModel.find({
+        branchId: 'CENTRAL_WH',
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+        $or: [
+          { location: { $exists: false } },
+          { location: null },
+          { 'location.zone': { $exists: false } },
+          { 'location.rack': { $exists: false } },
+          { 'location.bin': { $exists: false } },
+        ],
+      }).exec();
       if (batches.length === 0) return { success: true, message: 'Tất cả lô hàng đã có vị trí.' };
 
-      const categoryZoneMap: Record<string, string> = {
-        'Kháng sinh': 'A',
-        'Hạ sốt & Giảm đau': 'B',
-        'Tim mạch': 'C',
-        'Tiêu hóa': 'D',
-        'Thực phẩm chức năng': 'E',
-        'Vật tư y tế': 'F'
-      };
-
       const medicineIds = [...new Set(batches.map(b => b.medicineId))];
-      const medicines = await this.medicineModel.find({ _id: { $in: medicineIds } }).select('category').lean().exec();
-      const medMap = new Map(medicines.map(m => [m._id.toString(), m.category || '']));
+      const medicines = await this.medicineModel.find({ _id: { $in: medicineIds } }).select('name unit category').lean().exec();
+      const medMap = new Map(medicines.map(m => [m._id.toString(), m]));
 
-      // Dùng rack & shelf counter để rải đều
-      const counters: Record<string, { rack: number, shelf: number }> = {};
-      
       let updatedCount = 0;
+      const touchedLocations: any[] = [];
       for (const batch of batches) {
-        const category = medMap.get(batch.medicineId) || 'Kháng sinh';
-        const zone = categoryZoneMap[category] || 'A';
-        
-        if (!counters[zone]) counters[zone] = { rack: 1, shelf: 1 };
-        
-        const rackStr = `${zone}${counters[zone].rack}`;
-        const shelfNum = counters[zone].shelf;
+        const med = medMap.get(String(batch.medicineId));
+        const planned = this.locationModel
+          ? await this.locationModel.findOne({ medicineId: String(batch.medicineId) }).lean().exec()
+          : null;
 
-        batch.location = { zone, rack: rackStr, shelf: shelfNum, bin: 1, slotType: 'MAIN' as const };
-        await batch.save();
-        updatedCount++;
-
-        counters[zone].shelf++;
-        if (counters[zone].shelf > 4) {
-          counters[zone].shelf = 1;
-          counters[zone].rack++;
-          if (counters[zone].rack > 4) counters[zone].rack = 1; // Wrap around if more than 4 racks
+        let targetLoc: any;
+        if (planned) {
+          targetLoc = {
+            zone: planned.zone,
+            rack: planned.rack,
+            shelf: Number(planned.shelf),
+            bin: Number(planned.bin),
+            slotType: 'MAIN' as const,
+          };
+        } else {
+          targetLoc = await findAvailableBinOrReserve(this.batchModel, this.locationModel, med?.category);
+          if (this.locationModel && targetLoc.slotType === 'MAIN') {
+            await this.locationModel.findOneAndUpdate(
+              { medicineId: String(batch.medicineId) },
+              {
+                $set: {
+                  medicineId: String(batch.medicineId),
+                  medicineName: med?.name || 'Dược phẩm',
+                  unit: med?.unit || 'Hộp',
+                  zone: targetLoc.zone,
+                  rack: targetLoc.rack,
+                  shelf: targetLoc.shelf,
+                  bin: targetLoc.bin,
+                  binStatus: (batch.stock || 0) > 0 ? 'OCCUPIED' : 'EMPTY',
+                },
+              },
+              { upsert: true },
+            ).exec();
+          }
         }
+
+        batch.location = targetLoc;
+        await batch.save();
+        if (targetLoc.slotType === 'MAIN') touchedLocations.push(targetLoc);
+        updatedCount++;
+      }
+
+      if (this.locationModel && touchedLocations.length > 0) {
+        await syncBinLocationsStatus(this.batchModel, this.locationModel, touchedLocations);
       }
 
       return { success: true, message: `Đã đồng bộ vị trí cho ${updatedCount} lô hàng.` };
@@ -3129,7 +3316,9 @@ export class MedicineService implements OnModuleInit {
         if (mainBatches.length > 0) {
           // Ưu tiên lô còn tồn > 0, nếu không thì lấy lô đầu tiên
           const bestBatch = mainBatches.find(b => (b.stock || 0) > 0) || mainBatches[0];
-          const totalStock = mainBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const mainStock = mainBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const reserveStock = reserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const totalStock = mainStock + reserveStock;
           const targetId = bestBatch.location?.bin
             ? `bin-${bestBatch.location.zone}-${bestBatch.location.rack}-${bestBatch.location.shelf}-${bestBatch.location.bin}`
             : `${bestBatch.location.zone}-${bestBatch.location.rack}-${bestBatch.location.shelf}`;
@@ -3146,6 +3335,8 @@ export class MedicineService implements OnModuleInit {
               location: bestBatch.location,
               targetId,
               stock: totalStock,
+              mainStock,
+              reserveStock,
               status: totalStock > 0 ? (bestBatch.status || 'ACTIVE') : 'OUT_OF_STOCK',
             });
           }
@@ -3398,21 +3589,40 @@ export class MedicineService implements OnModuleInit {
         'location.rack': rack,
         'location.slotType': slotTypeFilter,
         stock: { $gt: 0 },
-        status: { $nin: ['REMOVED', 'DELETED'] },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
       }).lean().exec();
 
-      // Tính tổng stock và status theo từng bin
-      const binStockMap = new Map<string, { stock: number; nearestExpDate: Date | null; hasReserveBatch: boolean; medicineId?: string }>();
+      // Tính tổng stock, danh sách medicineIds và trạng thái theo từng bin
+      const binStockMap = new Map<string, {
+        stock: number;
+        nearestExpDate: Date | null;
+        hasReserveBatch: boolean;
+        hasQuarantined: boolean;
+        medicineId?: string;
+        medicineIds: Set<string>;
+      }>();
       const medicineIdsToFetch = new Set<string>();
 
       for (const batch of activeBatches) {
-        const key = `${batch.location.shelf}-${batch.location.bin}`;
-        const current = binStockMap.get(key) || { stock: 0, nearestExpDate: null, hasReserveBatch: false, medicineId: batch.medicineId };
+        const binNo = Number(batch.location?.bin || 1);
+        const key = `${Number(batch.location?.shelf || 1)}-${binNo}`;
+        const current = binStockMap.get(key) || {
+          stock: 0,
+          nearestExpDate: null,
+          hasReserveBatch: false,
+          hasQuarantined: false,
+          medicineId: batch.medicineId,
+          medicineIds: new Set<string>(),
+        };
         current.stock += batch.stock;
+        if (batch.status === 'QUARANTINED') {
+          current.hasQuarantined = true;
+        }
         if (!current.medicineId && batch.medicineId) {
           current.medicineId = batch.medicineId;
         }
         if (batch.medicineId) {
+          current.medicineIds.add(batch.medicineId.toString());
           medicineIdsToFetch.add(batch.medicineId.toString());
         }
         if (!current.nearestExpDate || batch.expDate < current.nearestExpDate) {
@@ -3438,6 +3648,7 @@ export class MedicineService implements OnModuleInit {
         branchId: 'CENTRAL_WH',
         'location.slotType': 'RESERVE',
         stock: { $gt: 0 },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
       }, { medicineId: 1 }).lean().exec();
       const reserveMedSet = new Set(reserveBatches.map(b => b.medicineId?.toString()));
 
@@ -3450,7 +3661,7 @@ export class MedicineService implements OnModuleInit {
           const daysToExp = Math.floor((expDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
           if (daysToExp <= 90) return 'NEAR_EXPIRY';
         }
-        if (maxCapacity > 0 && stock / maxCapacity < 0.2) return 'LOW_STOCK';
+        if (maxCapacity > 0 && stock / maxCapacity < LOW_STOCK_RATIO) return 'LOW_STOCK';
         return 'NORMAL';
       };
 
@@ -3462,12 +3673,17 @@ export class MedicineService implements OnModuleInit {
           const key = `${shelf}-${bin}`;
           const loc = locationMap.get(key);
           const stockInfo = binStockMap.get(key);
-          const maxCap = loc?.maxCapacity || 200;
+          const maxCap = loc?.maxCapacity || DEFAULT_BIN_CAPACITY;
           const currentStock = stockInfo?.stock || 0;
           const nearestExpDate = stockInfo?.nearestExpDate || null;
           const fallbackMed = stockInfo?.medicineId ? fallbackMedMap.get(stockInfo.medicineId.toString()) : null;
           const medId = stockInfo?.medicineId || loc?.medicineId || null;
-          const medName = fallbackMed?.name || loc?.medicineName || null;
+          const distinctMedCount = stockInfo?.medicineIds?.size || 0;
+          const baseMedName = fallbackMed?.name || loc?.medicineName || null;
+          const medName =
+            isReserveZone && distinctMedCount > 1 && baseMedName
+              ? `${baseMedName} (+${distinctMedCount - 1} thuốc)`
+              : baseMedName;
           const unit = fallbackMed?.unit || loc?.unit || null;
           const hasReserveBatch = medId ? reserveMedSet.has(medId.toString()) : false;
 
@@ -3475,12 +3691,14 @@ export class MedicineService implements OnModuleInit {
             binNo: bin,
             medicineId: medId,
             medicineName: medName,
+            medicineCount: distinctMedCount,
             unit: unit,
             currentStock,
             maxCapacity: maxCap,
             status: (loc || currentStock > 0) ? getStatus(currentStock, nearestExpDate, maxCap) : 'EMPTY',
             nearestExpDate,
             hasReserveBatch,
+            hasQuarantined: Boolean(stockInfo?.hasQuarantined),
           });
         }
         result.push({ shelfNo: shelf, bins });
@@ -3506,7 +3724,7 @@ export class MedicineService implements OnModuleInit {
         branchId,
         'location.slotType': 'RESERVE',
         stock: { $gt: 0 },
-        status: { $in: ['ACTIVE', 'EXPIRED'] },
+        status: { $in: ['ACTIVE', 'EXPIRED', 'QUARANTINED'] },
       }).sort({ expDate: 1 }).lean().exec();
 
       // Enrich với tên thuốc
@@ -3524,7 +3742,8 @@ export class MedicineService implements OnModuleInit {
           ? Math.floor((new Date(b.expDate).getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
           : null;
         let status = 'NORMAL';
-        if (b.expDate && new Date(b.expDate) < now) status = 'EXPIRED';
+        if (b.status === 'QUARANTINED') status = 'QUARANTINED';
+        else if (b.expDate && new Date(b.expDate) < now) status = 'EXPIRED';
         else if (daysToExp !== null && daysToExp <= 90) status = 'NEAR_EXPIRY';
         return {
           ...b,
@@ -3556,15 +3775,16 @@ export class MedicineService implements OnModuleInit {
       const isReserveZone = zone === 'RESERVE';
       const targetSlotType = isReserveZone ? 'RESERVE' : 'MAIN';
 
-      // Lấy các lô hàng thực tế trong thùng này
+      // Lấy các lô hàng thực tế trong thùng này tại Kho Tổng (CENTRAL_WH)
       const mainBatches = await this.batchModel.find({
+        branchId: 'CENTRAL_WH',
         'location.zone': zone,
         'location.rack': rack,
         'location.shelf': Number(shelf),
         'location.bin': Number(bin),
         'location.slotType': targetSlotType,
         stock: { $gt: 0 },
-        status: { $nin: ['REMOVED', 'DELETED'] },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
       }).sort({ expDate: 1 }).lean().exec();
 
       // Tìm thông tin thuốc: ưu tiên từ locationInfo, nếu không có (Khu Dự Trữ) thì lấy từ lô đầu tiên
@@ -3578,10 +3798,11 @@ export class MedicineService implements OnModuleInit {
       let reserveBatches = [];
       if (!isReserveZone && primaryMedId) {
         reserveBatches = await this.batchModel.find({
+          branchId: 'CENTRAL_WH',
           medicineId: primaryMedId,
           'location.slotType': 'RESERVE',
           stock: { $gt: 0 },
-          status: { $nin: ['REMOVED', 'DELETED'] },
+          status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
         }).sort({ expDate: 1 }).lean().exec();
       }
 
@@ -3668,9 +3889,49 @@ export class MedicineService implements OnModuleInit {
       const { medicineId, zone, rack, shelf, bin, maxCapacity } = payload;
       this.logger.log(`[assignMedicineLocation] med=${medicineId} → ${zone}/${rack}/tang${shelf}/thung${bin}`);
 
+      if (zone === 'RESERVE') {
+        throw new RpcException({
+          statusCode: 400,
+          message: 'Không thể gán vị trí cố định vào Khu Dự Trữ (RESERVE). Khu Dự Trữ dùng để lưu trữ linh hoạt nhiều loại thuốc.',
+        });
+      }
+
       // Kiểm tra thuốc tồn tại
       const medicine = await this.medicineModel.findById(medicineId, { name: 1, unit: 1 }).lean().exec();
-      if (!medicine) throw new RpcException(`Không tìm thấy thuốc với ID ${medicineId}`);
+      if (!medicine) throw new RpcException({ statusCode: 404, message: `Không tìm thấy thuốc với ID ${medicineId}` });
+
+      // Kiểm tra thùng đích có đang chứa lô hàng của thuốc khác hay không
+      const conflictBatch = await this.batchModel.findOne({
+        branchId: 'CENTRAL_WH',
+        medicineId: { $ne: medicineId },
+        'location.zone': zone,
+        'location.rack': rack,
+        'location.shelf': Number(shelf),
+        'location.bin': Number(bin),
+        'location.slotType': { $ne: 'RESERVE' },
+        stock: { $gt: 0 },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+      }).lean().exec();
+
+      if (conflictBatch) {
+        throw new RpcException({
+          statusCode: 409,
+          message: 'Thùng đích đang chứa tồn kho của thuốc khác. Vui lòng dọn thùng hoặc chọn thùng trống khác.',
+        });
+      }
+
+      const existingStockBatches = await this.batchModel.find({
+        branchId: 'CENTRAL_WH',
+        medicineId,
+        'location.zone': zone,
+        'location.rack': rack,
+        'location.shelf': Number(shelf),
+        'location.bin': Number(bin),
+        'location.slotType': { $ne: 'RESERVE' },
+        stock: { $gt: 0 },
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+      }).select('stock').lean().exec();
+      const totalAtBin = existingStockBatches.reduce((sum, b: any) => sum + Number(b.stock || 0), 0);
 
       // Upsert: nếu đã có vị trí cho thuốc này → cập nhật, chưa có → tạo mới
       const updated = await this.locationModel.findOneAndUpdate(
@@ -3680,7 +3941,11 @@ export class MedicineService implements OnModuleInit {
             medicineId,
             medicineName: medicine.name,
             unit: medicine.unit || 'Hộp',
-            zone, rack, shelf, bin,
+            zone,
+            rack,
+            shelf: Number(shelf),
+            bin: Number(bin),
+            binStatus: totalAtBin > 0 ? 'OCCUPIED' : 'EMPTY',
             ...(maxCapacity ? { maxCapacity } : {}),
           }
         },
@@ -3691,9 +3956,13 @@ export class MedicineService implements OnModuleInit {
       return { success: true, location: updated };
     } catch (error) {
       this.logger.error('[assignMedicineLocation] Error:', error);
+      if (error instanceof RpcException) throw error;
       // Lỗi duplicate key = vị trí đó đã có thuốc khác
       if (error.code === 11000) {
-        throw new RpcException('Vị trí thùng này đã được gán cho thuốc khác. Vui lòng chọn thùng trống khác.');
+        throw new RpcException({
+          statusCode: 409,
+          message: 'Vị trí thùng này đã được gán cho thuốc khác. Vui lòng chọn thùng trống khác.',
+        });
       }
       throw new RpcException(error.message || 'Lỗi gán vị trí thùng');
     }
@@ -3717,6 +3986,9 @@ export class MedicineService implements OnModuleInit {
         ).exec();
         if (central) {
           await this.syncStockAfterCheck(central.medicineId, 'CENTRAL_WH', session);
+          if (this.locationModel && central.location) {
+            await syncBinLocationsStatus(this.batchModel, this.locationModel, [central.location], session);
+          }
           return central;
         }
         const legacy = await this.batchModel.findById(batchId).session(session).exec();
@@ -3757,15 +4029,21 @@ export class MedicineService implements OnModuleInit {
   }) {
     try {
       const { fromLocation, toLocation, batchId, reason } = payload;
-      this.logger.log(`[relocateBin] Chuyển ô từ ${fromLocation.zone}/${fromLocation.rack}/T${fromLocation.shelf}/B${fromLocation.bin} sang ${toLocation.zone}/${toLocation.rack}/T${toLocation.shelf}/B${toLocation.bin}`);
+      const fromShelf = Number(fromLocation.shelf || 1);
+      const fromBin = Number(fromLocation.bin || 1);
+      const toShelf = Number(toLocation.shelf || 1);
+      const toBin = Number(toLocation.bin || 1);
 
-      // 1. Tìm các lô nguồn
+      this.logger.log(`[relocateBin] Chuyển ô từ ${fromLocation.zone}/${fromLocation.rack}/T${fromShelf}/B${fromBin} sang ${toLocation.zone}/${toLocation.rack}/T${toShelf}/B${toBin}`);
+
+      // 1. Tìm các lô nguồn tại Kho Tổng (CENTRAL_WH)
       const query: any = {
+        branchId: 'CENTRAL_WH',
         'location.zone': fromLocation.zone,
         'location.rack': fromLocation.rack,
-        'location.shelf': Number(fromLocation.shelf),
-        'location.bin': Number(fromLocation.bin),
-        status: { $nin: ['REMOVED', 'DELETED'] },
+        'location.shelf': fromShelf,
+        'location.bin': fromBin,
+        status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
         stock: { $gt: 0 },
       };
       if (batchId) {
@@ -3778,19 +4056,28 @@ export class MedicineService implements OnModuleInit {
         return { success: false, message: 'Không tìm thấy lô thuốc tại vị trí nguồn' };
       }
 
+      const distinctMedIds = new Set(sourceBatches.map(b => b.medicineId?.toString()).filter(Boolean));
+      const isTargetReserve = toLocation.zone === 'RESERVE' || (toLocation as any).slotType === 'RESERVE';
+
+      if (!isTargetReserve && distinctMedIds.size > 1) {
+        throw new RpcException({
+          statusCode: 400,
+          message: 'Thùng nguồn đang chứa nhiều loại thuốc (Khu Dự Trữ). Vui lòng chọn chuyển từng lô cụ thể khi đưa lên kệ chính!',
+        });
+      }
+
       const sourceMedId = sourceBatches[0].medicineId?.toString();
 
-      // 2. Kiểm tra thùng đích
-      // Khu RESERVE là Khu Dự Trữ: Cho phép lưu trữ hỗn hợp bất kỳ loại thuốc nào!
-      const isTargetReserve = toLocation.zone === 'RESERVE' || (toLocation as any).slotType === 'RESERVE';
+      // 2. Kiểm tra thùng đích (kể cả quy hoạch MedicineLocation đang EMPTY)
       if (!isTargetReserve) {
         const targetBatches = await this.batchModel.find({
+          branchId: 'CENTRAL_WH',
           'location.zone': toLocation.zone,
           'location.rack': toLocation.rack,
-          'location.shelf': Number(toLocation.shelf),
-          'location.bin': Number(toLocation.bin),
-          'location.slotType': 'MAIN',
-          status: { $nin: ['REMOVED', 'DELETED'] },
+          'location.shelf': toShelf,
+          'location.bin': toBin,
+          'location.slotType': { $ne: 'RESERVE' },
+          status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
           stock: { $gt: 0 },
         }).exec();
 
@@ -3798,51 +4085,106 @@ export class MedicineService implements OnModuleInit {
           const targetMedId = targetBatches[0].medicineId?.toString();
           if (targetMedId && targetMedId !== sourceMedId) {
             this.logger.error(`[relocateBin] Thùng đích đã chứa thuốc khác (${targetMedId} != ${sourceMedId}). Huỷ thao tác để tuân thủ 1 thùng 1 loại thuốc.`);
-            throw new RpcException('Thùng đích đang chứa thuốc khác. Chuẩn GSP quy định mỗi thùng trên kệ chính chỉ chứa 1 loại thuốc!');
+            throw new RpcException({
+              statusCode: 409,
+              message: 'Thùng đích đang chứa thuốc khác. Chuẩn GSP quy định mỗi thùng trên kệ chính chỉ chứa 1 loại thuốc!',
+            });
+          }
+        }
+
+        if (this.locationModel) {
+          const plannedTargetOwner = await this.locationModel.findOne({
+            zone: toLocation.zone,
+            rack: toLocation.rack,
+            shelf: toShelf,
+            bin: toBin,
+          }).lean().exec();
+
+          if (plannedTargetOwner && String(plannedTargetOwner.medicineId) !== sourceMedId) {
+            throw new RpcException({
+              statusCode: 409,
+              message: `Thùng đích đã được quy hoạch cố định cho thuốc "${plannedTargetOwner.medicineName}". Vui lòng chọn thùng trống chưa quy hoạch!`,
+            });
           }
         }
       }
 
-      // 3. Cập nhật vị trí các batch được chuyển
+      // 3. Thực thi chuyển vị trí các lô + đồng bộ MedicineLocation trong Transaction (hỗ trợ fallback standalone)
       const targetBatchIds = sourceBatches.map(b => b._id);
-      await this.batchModel.updateMany(
-        { _id: { $in: targetBatchIds } },
-        {
-          $set: {
-            'location.zone': toLocation.zone,
-            'location.rack': toLocation.rack,
-            'location.shelf': Number(toLocation.shelf || 1),
-            'location.bin': Number(toLocation.bin || 1),
-            'location.slotType': isTargetReserve ? 'RESERVE' : 'MAIN',
+      const executeRelocate = async (session?: ClientSession) => {
+        const updateQuery = this.batchModel.updateMany(
+          { _id: { $in: targetBatchIds } },
+          {
+            $set: {
+              'location.zone': toLocation.zone,
+              'location.rack': toLocation.rack,
+              'location.shelf': toShelf,
+              'location.bin': toBin,
+              'location.slotType': isTargetReserve ? 'RESERVE' : 'MAIN',
+            }
+          }
+        );
+        if (session) updateQuery.session(session);
+        await updateQuery.exec();
+
+        if (sourceMedId && this.locationModel) {
+          const remainQuery = this.batchModel.countDocuments({
+            branchId: 'CENTRAL_WH',
+            medicineId: sourceMedId,
+            'location.zone': fromLocation.zone,
+            'location.rack': fromLocation.rack,
+            'location.shelf': fromShelf,
+            'location.bin': fromBin,
+            stock: { $gt: 0 },
+            status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+          });
+          if (session) remainQuery.session(session);
+          const remainingAtSource = await remainQuery.exec();
+
+          if (!isTargetReserve && remainingAtSource === 0) {
+            const medDoc = await this.medicineModel.findById(sourceMedId, { name: 1, unit: 1 }).lean().exec();
+            const upsertLoc = this.locationModel.findOneAndUpdate(
+              { medicineId: sourceMedId },
+              {
+                $set: {
+                  medicineId: sourceMedId,
+                  medicineName: medDoc?.name || 'Dược phẩm',
+                  unit: medDoc?.unit || 'Hộp',
+                  zone: toLocation.zone,
+                  rack: toLocation.rack,
+                  shelf: toShelf,
+                  bin: toBin,
+                  binStatus: 'OCCUPIED',
+                }
+              },
+              { upsert: true, new: true }
+            );
+            if (session) upsertLoc.session(session);
+            await upsertLoc.exec();
+          } else {
+            await syncBinLocationsStatus(
+              this.batchModel,
+              this.locationModel,
+              [
+                { zone: fromLocation.zone, rack: fromLocation.rack, shelf: fromShelf, bin: fromBin },
+                ...(isTargetReserve ? [] : [{ zone: toLocation.zone, rack: toLocation.rack, shelf: toShelf, bin: toBin }]),
+              ],
+              session,
+            );
           }
         }
-      ).exec();
+      };
 
-      // 4. Nếu chuyển toàn bộ thùng nguồn sang kệ chính khác (không phải dời sang Khu Dự Trữ RESERVE)
-      // Cập nhật vị trí kệ chính MedicineLocation nếu vị trí nguồn không còn lô nào
-      if (sourceMedId && !isTargetReserve) {
-        const remainingAtSource = await this.batchModel.countDocuments({
-          medicineId: sourceMedId,
-          'location.zone': fromLocation.zone,
-          'location.rack': fromLocation.rack,
-          'location.shelf': Number(fromLocation.shelf),
-          'location.bin': Number(fromLocation.bin),
-          stock: { $gt: 0 },
-          status: { $nin: ['REMOVED', 'DELETED'] },
-        }).exec();
-
-        if (remainingAtSource === 0) {
-          await this.locationModel.findOneAndUpdate(
-            { medicineId: sourceMedId },
-            {
-              $set: {
-                zone: toLocation.zone,
-                rack: toLocation.rack,
-                shelf: Number(toLocation.shelf),
-                bin: Number(toLocation.bin),
-              }
-            }
-          ).exec();
+      try {
+        await this.batchModel.db.transaction(async session => {
+          await executeRelocate(session);
+        });
+      } catch (txErr: any) {
+        const msg = txErr?.message || '';
+        if (msg.includes('replica set') || msg.includes('Transactions are not supported') || msg.includes('Transaction numbers are only allowed')) {
+          await executeRelocate();
+        } else {
+          throw txErr;
         }
       }
 
@@ -3850,6 +4192,7 @@ export class MedicineService implements OnModuleInit {
       return { success: true, count: targetBatchIds.length };
     } catch (error) {
       this.logger.error('[relocateBin] Error:', error);
+      if (error instanceof RpcException) throw error;
       throw new RpcException(error.message || 'Lỗi chuyển ô / dồn kho');
     }
   }

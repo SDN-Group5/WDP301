@@ -24,6 +24,10 @@ import {
   subscribeToKafkaTopics,
 } from "../common/kafka.helper";
 import {
+  bumpWarehouseMapCacheVersion,
+  getWarehouseMapCacheVersion,
+} from "../common/warehouse-map-cache.helper";
+import {
   ApiTags,
   ApiOperation,
   ApiQuery,
@@ -85,9 +89,7 @@ export class MedicineController implements OnModuleInit {
         this.cacheManager.del("medicines:expiration_report:all"),
         this.cacheManager.del("medicines:expiration_report:CENTRAL_WH"),
         this.cacheManager.del("medicines:filters:all"),
-        this.cacheManager.del("medicines:warehouse-map"),
-        this.cacheManager.del("medicines:reserve-batches:CENTRAL_WH"),
-        this.cacheManager.del("medicines:reserve-batches:all"),
+        bumpWarehouseMapCacheVersion(this.cacheManager),
       ]);
     } catch (e) {}
   }
@@ -338,7 +340,8 @@ export class MedicineController implements OnModuleInit {
   @ApiBearerAuth()
   @ApiOperation({ summary: "Lấy sơ đồ kho tổng quan 2D/3D (Cache-Aside Redis 5 phút)" })
   async getWarehouseMap() {
-    const cacheKey = "medicines:warehouse-map";
+    const ver = await getWarehouseMapCacheVersion(this.cacheManager);
+    const cacheKey = `medicines:warehouse-map:v${ver}`;
     if (this.cacheManager) {
       try {
         const cached = await this.cacheManager.get(cacheKey);
@@ -373,7 +376,8 @@ export class MedicineController implements OnModuleInit {
     @Query("rack") rack: string,
     @Query("shelf") shelf: number,
   ) {
-    const cacheKey = `medicines:shelf-detail:${zone}:${rack}:${shelf}`;
+    const ver = await getWarehouseMapCacheVersion(this.cacheManager);
+    const cacheKey = `medicines:shelf-detail:v${ver}:${zone}:${rack}:${shelf}`;
     if (this.cacheManager) {
       try {
         const cached = await this.cacheManager.get(cacheKey);
@@ -413,17 +417,19 @@ export class MedicineController implements OnModuleInit {
 
   @Post("sync-locations")
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles("ADMIN", "PHARMACIST")
+  @Roles("ADMIN", "PHARMACIST", "WAREHOUSE", "admin", "warehouse")
   @ApiBearerAuth()
   @ApiOperation({
     summary: "Đồng bộ vị trí cho các lô thuốc cũ chưa có vị trí",
   })
   async syncLocations() {
-    return await sendKafkaMessage(
+    const res = await sendKafkaMessage(
       this.inventoryClient,
       "inventory.medicine.sync_locations",
       {},
     );
+    await bumpWarehouseMapCacheVersion(this.cacheManager);
+    return res;
   }
 
   // Tồn kho thời gian thực toàn chuỗi + Thuật toán tồn kho an toàn
@@ -657,7 +663,8 @@ export class MedicineController implements OnModuleInit {
     @Query('zone') zone: string,
     @Query('rack') rack: string,
   ) {
-    const cacheKey = `medicines:shelf-layout:${zone}:${rack}`;
+    const ver = await getWarehouseMapCacheVersion(this.cacheManager);
+    const cacheKey = `medicines:shelf-layout:v${ver}:${zone}:${rack}`;
     if (this.cacheManager) {
       try {
         const cached = await this.cacheManager.get(cacheKey);
@@ -682,7 +689,8 @@ export class MedicineController implements OnModuleInit {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Lay danh sach lo dang o Khu Du Tru (FEFO sorted) (Cache-Aside Redis 2 phut)' })
   async getReserveBatches(@Query('branchId') branchId: string = 'CENTRAL_WH') {
-    const cacheKey = `medicines:reserve-batches:${branchId || 'CENTRAL_WH'}`;
+    const ver = await getWarehouseMapCacheVersion(this.cacheManager);
+    const cacheKey = `medicines:reserve-batches:v${ver}:${branchId || 'CENTRAL_WH'}`;
     if (this.cacheManager) {
       try {
         const cached = await this.cacheManager.get(cacheKey);
@@ -712,7 +720,8 @@ export class MedicineController implements OnModuleInit {
     @Query('shelf') shelf: number,
     @Query('bin') bin: number,
   ) {
-    const cacheKey = `medicines:bin-detail:${zone}:${rack}:${shelf}:${bin}`;
+    const ver = await getWarehouseMapCacheVersion(this.cacheManager);
+    const cacheKey = `medicines:bin-detail:v${ver}:${zone}:${rack}:${shelf}:${bin}`;
     if (this.cacheManager) {
       try {
         const cached = await this.cacheManager.get(cacheKey);
@@ -746,15 +755,7 @@ export class MedicineController implements OnModuleInit {
     medicineId: string; zone: string; rack: string; shelf: number; bin: number; maxCapacity?: number;
   }) {
     this.inventoryClient.emit('inventory.medicine.event.location_assign', JSON.stringify(dto));
-    if (this.cacheManager) {
-      try {
-        await Promise.all([
-          this.cacheManager.del('medicines:warehouse-map'),
-          this.cacheManager.del(`medicines:shelf-layout:${dto.zone}:${dto.rack}`),
-          this.cacheManager.del(`medicines:bin-detail:${dto.zone}:${dto.rack}:${dto.shelf}:${dto.bin}`),
-        ]);
-      } catch (e) {}
-    }
+    await bumpWarehouseMapCacheVersion(this.cacheManager, true);
     return { status: 'Accepted', message: 'Da gan thuoc vao vi tri thung trong kho.' };
   }
 
@@ -770,15 +771,7 @@ export class MedicineController implements OnModuleInit {
     @Body() body?: { reason?: string },
   ) {
     this.inventoryClient.emit('inventory.medicine.event.quarantine', JSON.stringify({ batchId, reason: body?.reason }));
-    if (this.cacheManager) {
-      try {
-        await Promise.all([
-          this.cacheManager.del('medicines:warehouse-map'),
-          this.cacheManager.del('medicines:reserve-batches:CENTRAL_WH'),
-          this.cacheManager.del('medicines:reserve-batches:all'),
-        ]);
-      } catch (e) {}
-    }
+    await bumpWarehouseMapCacheVersion(this.cacheManager, true);
     return { status: 'Accepted', message: 'Lo thuoc da duoc gui yeu cau cach ly (QUARANTINED).' };
   }
 
@@ -796,15 +789,7 @@ export class MedicineController implements OnModuleInit {
     reason?: string;
   }) {
     this.inventoryClient.emit('inventory.medicine.event.relocate_bin', JSON.stringify(dto));
-    if (this.cacheManager) {
-      try {
-        await Promise.all([
-          this.cacheManager.del('medicines:warehouse-map'),
-          this.cacheManager.del(`medicines:shelf-layout:${dto.fromLocation.zone}:${dto.fromLocation.rack}`),
-          this.cacheManager.del(`medicines:shelf-layout:${dto.toLocation.zone}:${dto.toLocation.rack}`),
-        ]);
-      } catch (e) {}
-    }
+    await bumpWarehouseMapCacheVersion(this.cacheManager, true);
     return { status: 'Accepted', message: 'Yeu cau chuyen o / don kho da duoc gui xu ly ngam.' };
   }
 

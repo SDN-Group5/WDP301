@@ -13,6 +13,10 @@ export interface ShelfSummary {
   batchCount?: number;
   categories?: string[];
   minExpDate?: string;
+  hasExpired?: boolean;
+  hasNearExpiry?: boolean;
+  hasLowStock?: boolean;
+  hasQuarantined?: boolean;
 }
 
 export interface RackSummary {

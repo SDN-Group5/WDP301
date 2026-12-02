@@ -47,6 +47,7 @@ const ZONE_COLORS: Record<string, { bg: string; border: string; text: string; la
   D: { bg: 'rgba(2, 132, 199, 0.1)', border: '#0284C7', text: '#0369A1', label: 'Tiêu hóa', icon: '🫀' },
   E: { bg: 'rgba(139, 92, 246, 0.1)', border: '#8B5CF6', text: '#7C3AED', label: 'Thực phẩm chức năng', icon: '🌿' },
   F: { bg: 'rgba(100, 116, 139, 0.1)', border: '#64748B', text: '#475569', label: 'Vật tư y tế', icon: '🩺' },
+  RESERVE: { bg: 'rgba(245, 158, 11, 0.12)', border: '#D97706', text: '#B45309', label: 'Khu Dự Trữ', icon: '📦' },
 };
 
 export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ navigation, route }) => {
@@ -962,7 +963,9 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
   // --- Filtered Zones ---
   const displayedZones = useMemo(() => {
     if (selectedZoneFilter === 'ALL') return warehouseZones;
-    return warehouseZones.filter((z) => z.zoneId === selectedZoneFilter);
+    return warehouseZones.filter(
+      (z) => String(z.zoneId || (z as any).zone || '').toUpperCase() === selectedZoneFilter.toUpperCase(),
+    );
   }, [warehouseZones, selectedZoneFilter]);
 
   // --- Filtered Transfers ---
@@ -1174,7 +1177,20 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
               <GradientCard gradientVariant="sky" style={styles.kpiCard}>
                 <Ionicons name="cube" size={20} color="#FFFFFF" />
                 <Text style={styles.kpiValue}>
-                  {medicines.reduce((sum, m) => sum + m.stock, 0).toLocaleString('vi-VN')}
+                  {(
+                    inventoryStats.totalStock > 0
+                      ? inventoryStats.totalStock
+                      : warehouseZones.reduce(
+                          (zSum, z) =>
+                            zSum +
+                            (z.racks || []).reduce(
+                              (rSum, r) =>
+                                rSum + (r.shelves || []).reduce((sSum, s) => sSum + Number(s.totalStock || 0), 0),
+                              0,
+                            ),
+                          0,
+                        )
+                  ).toLocaleString('vi-VN')}
                 </Text>
                 <Text style={styles.kpiLabel}>Tổng tồn kho thực tế</Text>
               </GradientCard>
@@ -1226,8 +1242,8 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
                   Tất cả khu
                 </Text>
               </TouchableOpacity>
-              {['A', 'B', 'C', 'D', 'E', 'F'].map((zKey) => {
-                const zMeta = ZONE_COLORS[zKey];
+              {['A', 'B', 'C', 'D', 'E', 'F', 'RESERVE'].map((zKey) => {
+                const zMeta = ZONE_COLORS[zKey] || ZONE_COLORS['A'];
                 const isActive = selectedZoneFilter === zKey;
                 return (
                   <TouchableOpacity
@@ -1239,7 +1255,7 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
                     ]}
                   >
                     <Text style={[styles.zonePillText, isActive && { color: '#FFFFFF', fontWeight: 'bold' }]}>
-                      {zMeta.icon} Khu {zKey} ({zMeta.label})
+                      {zMeta.icon} {zKey === 'RESERVE' ? 'Dự Trữ' : `Khu ${zKey}`} ({zMeta.label})
                     </Text>
                   </TouchableOpacity>
                 );
@@ -1249,8 +1265,9 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
             {/* 2D Interactive Grid of Racks & Shelves */}
             <Text style={styles.sectionTitle}>Mặt Bằng Tầng Kệ Kho Tổng</Text>
             {displayedZones.map((zone, zIdx) => {
-              const zoneKey = zone.zoneId || `zone-${zIdx}`;
-              const meta = ZONE_COLORS[zone.zoneId] || ZONE_COLORS['A'];
+              const rawZoneId = zone.zoneId || (zone as any).zone || `zone-${zIdx}`;
+              const zoneKey = rawZoneId;
+              const meta = ZONE_COLORS[rawZoneId] || ZONE_COLORS['A'];
               return (
                 <View key={`zone_block_${zoneKey}_${zIdx}`} style={[styles.zoneBlock, { borderColor: meta.border }]}>
                   {/* Zone Header */}
@@ -1258,18 +1275,20 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                       <Text style={{ fontSize: 16 }}>{meta.icon}</Text>
                       <Text style={[styles.zoneTitle, { color: meta.text }]}>
-                        {zone.name || `Khu ${zone.zoneId || zoneKey} - ${meta.label}`}
+                        {zone.name || (zone as any).label || `Khu ${rawZoneId} - ${meta.label}`}
                       </Text>
                     </View>
                     <View style={[styles.zoneTag, { borderColor: meta.border }]}>
-                      <Text style={[styles.zoneTagText, { color: meta.text }]}>{zone.category}</Text>
+                      <Text style={[styles.zoneTagText, { color: meta.text }]}>
+                        {zone.category || (Array.isArray((zone as any).categories) ? (zone as any).categories.join(', ') : meta.label)}
+                      </Text>
                     </View>
                   </View>
 
                   {/* Racks list */}
                   <View style={styles.racksContainer}>
                     {zone.racks?.map((rack, rIdx) => {
-                      const rackId = rack.rackId || (rack as any).id || (rack as any).code || `${zoneKey}${rIdx + 1}`;
+                      const rackId = rack.rackId || (rack as any).rack || (rack as any).id || (rack as any).code || `${zoneKey}${rIdx + 1}`;
                       return (
                         <View key={`rack_${zoneKey}_${rackId}_${rIdx}`} style={styles.rackCard}>
                           <View style={styles.rackHeader}>
@@ -1281,16 +1300,18 @@ export const WarehouseScreen: React.FC<{ navigation?: any; route?: any }> = ({ n
                           <View style={styles.shelvesGrid}>
                             {rack.shelves?.map((shelf, sIdx) => {
                               const shelfNum = shelf.shelf || (shelf as any).shelfNum || sIdx + 1;
-                              const targetId = `${zone.zoneId || zoneKey}-${rackId}-${shelfNum}`;
-                              const isHighlighted = highlightedTarget === targetId;
-                              const isWarning = shelf.status === 'NEAR_EXPIRY';
+                              const targetId = `${rawZoneId}-${rackId}-${shelfNum}`;
+                              const isHighlighted =
+                                highlightedTarget === targetId ||
+                                (highlightedTarget ? highlightedTarget.startsWith(`bin-${targetId}-`) : false);
+                              const isWarning = shelf.status === 'NEAR_EXPIRY' || shelf.status === 'EXPIRED' || (shelf as any).hasExpired || (shelf as any).hasNearExpiry;
 
                               return (
                                 <TouchableOpacity
                                   key={`shelf_${zoneKey}_${rackId}_${shelfNum}_${sIdx}`}
                                   onPress={() =>
                                     setSelectedShelfForDetail({
-                                      zone: zone.zoneId || zoneKey,
+                                      zone: rawZoneId,
                                       rack: rackId,
                                       shelf: shelfNum,
                                     })

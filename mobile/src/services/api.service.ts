@@ -1210,7 +1210,29 @@ export class ApiService {
       clearTimeout(timer);
       if (res.ok) {
         const json = await res.json();
-        return json.data || json;
+        const payload = json.data || json;
+        // Chuẩn hóa schema sơ đồ kho từ backend (zone/label/rack -> zoneId/name/rackId) cho Mobile 2D/3D
+        const rawZones = Array.isArray(payload?.zones) ? payload.zones : [];
+        const normalizedZones: WarehouseZone[] = rawZones.map((z: any) => {
+          const zId = z.zoneId || z.zone;
+          return {
+            ...z,
+            zoneId: zId,
+            name: z.name || z.label || `Khu ${zId}`,
+            category:
+              z.category ||
+              (Array.isArray(z.categories) ? z.categories.join(', ') : '') ||
+              (zId === 'RESERVE' ? 'Lưu trữ dự phòng' : ''),
+            racks: (z.racks || []).map((r: any, rIdx: number) => ({
+              ...r,
+              rackId: r.rackId || r.rack || r.id || r.code || `${zId}${rIdx + 1}`,
+            })),
+          };
+        });
+        return {
+          ...payload,
+          zones: normalizedZones.length > 0 ? normalizedZones : DEFAULT_GSP_ZONES,
+        };
       }
     } catch (e) {
       // Ignored - fallback immediately

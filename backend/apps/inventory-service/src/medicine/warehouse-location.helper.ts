@@ -1,0 +1,251 @@
+import { ClientSession, Model } from 'mongoose';
+import { MedicineBatch } from './schemas/medicine-batch.schema';
+import { MedicineLocation } from './schemas/medicine-location.schema';
+
+// Danh sách các phân khu kệ chính chuẩn GSP và khu dự trữ
+export const MAIN_WAREHOUSE_ZONES = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
+export const RESERVE_RACKS = ['RES1', 'RES2', 'RES3', 'RES4'] as const;
+export const DEFAULT_BIN_CAPACITY = 200;
+export const LOW_STOCK_RATIO = 0.2; // Dưới 20% sức chứa (tương đương < 40 với thùng 200) -> Sắp hết hàng
+
+export interface WarehouseCoord {
+  zone: string;
+  rack: string;
+  shelf: number;
+  bin: number;
+  slotType?: 'MAIN' | 'RESERVE' | string;
+}
+
+/**
+ * Ánh xạ tên danh mục thuốc (131+ category) về phân khu GSP chuẩn A..F.
+ */
+export function resolveCategoryZone(category?: string): string {
+  const c = (category || '').toLowerCase().trim();
+  if (!c) return 'A';
+
+  if (
+    c.includes('kháng sinh') ||
+    c.includes('kháng nấm') ||
+    c.includes('kháng virus') ||
+    c.includes('kháng lao') ||
+    c.includes('giun sán') ||
+    c.includes('sốt rét')
+  ) {
+    return 'A';
+  }
+  if (
+    c.includes('hạ sốt') ||
+    c.includes('giảm đau') ||
+    c.includes('kháng viêm') ||
+    c.includes('ho') ||
+    c.includes('hen suyễn') ||
+    c.includes('sổ mũi') ||
+    c.includes('xịt mũi') ||
+    c.includes('viêm xoang') ||
+    c.includes('tai mũi họng') ||
+    c.includes('hô hấp') ||
+    c.includes('dầu nóng') ||
+    c.includes('miếng dán')
+  ) {
+    return 'B';
+  }
+  if (
+    c.includes('tim mạch') ||
+    c.includes('huyết áp') ||
+    c.includes('tiểu đường') ||
+    c.includes('mỡ máu') ||
+    c.includes('chống đông') ||
+    c.includes('lợi tiểu') ||
+    c.includes('trĩ') ||
+    c.includes('thiếu máu') ||
+    c.includes('cầm máu')
+  ) {
+    return 'C';
+  }
+  if (
+    c.includes('tiêu hóa') ||
+    c.includes('tiêu hoá') ||
+    c.includes('dạ dày') ||
+    c.includes('gan') ||
+    c.includes('tiêu chảy') ||
+    c.includes('táo bón') ||
+    c.includes('probiotic') ||
+    c.includes('nhuận tràng') ||
+    c.includes('chống nôn')
+  ) {
+    return 'D';
+  }
+  if (
+    c.includes('vitamin') ||
+    c.includes('chức năng') ||
+    c.includes('bổ') ||
+    c.includes('dinh dưỡng') ||
+    c.includes('da') ||
+    c.includes('dị ứng') ||
+    c.includes('mụn') ||
+    c.includes('sát khuẩn') ||
+    c.includes('mỹ phẩm') ||
+    c.includes('đề kháng')
+  ) {
+    return 'E';
+  }
+  return 'F';
+}
+
+/**
+ * Đồng bộ trạng thái vật lý (OCCUPIED / EMPTY) trong MedicineLocation
+ * dựa trên tổng tồn kho thực tế của các lô MAIN còn hàng tại Kho Tổng (CENTRAL_WH).
+ */
+export async function syncBinLocationsStatus(
+  batchModel: Model<MedicineBatch>,
+  locationModel: Model<MedicineLocation>,
+  locations: Array<Partial<WarehouseCoord>>,
+  session?: ClientSession | null,
+): Promise<void> {
+  const seen = new Set<string>();
+
+  for (const loc of locations) {
+    if (!loc?.zone || !loc?.rack) continue;
+    if (loc.zone === 'RESERVE' || loc.slotType === 'RESERVE') continue;
+
+    const shelf = Number(loc.shelf || 1);
+    const bin = Number(loc.bin || 1);
+    const key = `${loc.zone}:${loc.rack}:${shelf}:${bin}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const q = batchModel.find({
+      branchId: 'CENTRAL_WH',
+      'location.zone': loc.zone,
+      'location.rack': loc.rack,
+      'location.shelf': shelf,
+      'location.bin': bin,
+      'location.slotType': { $ne: 'RESERVE' },
+      status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+      stock: { $gt: 0 },
+    });
+    if (session) q.session(session);
+
+    const remainingBatches = await q.select('stock').lean().exec();
+    const totalStock = remainingBatches.reduce((sum, b: any) => sum + Math.max(0, Number(b.stock || 0)), 0);
+    const nextStatus = totalStock > 0 ? 'OCCUPIED' : 'EMPTY';
+
+    const updateOp = locationModel.updateOne(
+      {
+        zone: loc.zone,
+        rack: loc.rack,
+        shelf,
+        bin,
+      },
+      { $set: { binStatus: nextStatus } },
+    );
+    if (session) updateOp.session(session);
+    await updateOp.exec();
+  }
+}
+
+/**
+ * Tìm ô ít lô nhất trong Khu Dự Trữ (RES1..RES4) để rải đều hàng dự trữ,
+ * tránh dồn hết toàn bộ lô thừa vào RES1-T1-B1.
+ */
+export async function pickLeastLoadedReserveSlot(
+  batchModel: Model<MedicineBatch>,
+  session?: ClientSession | null,
+  excludeKeys: Set<string> = new Set(),
+): Promise<WarehouseCoord> {
+  const q = batchModel.find({
+    branchId: 'CENTRAL_WH',
+    'location.zone': 'RESERVE',
+    stock: { $gt: 0 },
+    status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+  });
+  if (session) q.session(session);
+  const existing = await q.select('location').lean().exec();
+
+  const countMap = new Map<string, number>();
+  for (const b of existing as any[]) {
+    const r = b.location?.rack || 'RES1';
+    const s = Number(b.location?.shelf || 1);
+    const bin = Number(b.location?.bin || 1);
+    const k = `${r}:${s}:${bin}`;
+    countMap.set(k, (countMap.get(k) || 0) + 1);
+  }
+
+  let best: WarehouseCoord = { zone: 'RESERVE', rack: 'RES4', shelf: 1, bin: 1, slotType: 'RESERVE' };
+  let minCount = Infinity;
+
+  // Ưu tiên RES4 -> RES3 -> RES2 -> RES1 để giảm tải cho RES1
+  for (const rack of [...RESERVE_RACKS].reverse()) {
+    for (let shelf = 1; shelf <= 4; shelf++) {
+      for (let bin = 1; bin <= 10; bin++) {
+        const key = `${rack}:${shelf}:${bin}`;
+        const penalty = excludeKeys.has(key) ? 0.5 : 0;
+        const count = (countMap.get(key) || 0) + penalty;
+        if (count < minCount) {
+          minCount = count;
+          best = { zone: 'RESERVE', rack, shelf, bin, slotType: 'RESERVE' };
+          if (count === 0) return best;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Tìm một ô trống chưa bị chiếm trên kệ chính (ưu tiên đúng Zone của category).
+ * Nếu cả 960 ô chính A..F đều đã có chủ, trả về một ô ít tải trong Khu Dự Trữ RESERVE
+ * để tuyệt đối không bao giờ đè nhầm thuốc mới lên ô A-A1-T1-B1 của thuốc khác.
+ */
+export async function findAvailableBinOrReserve(
+  batchModel: Model<MedicineBatch>,
+  locationModel: Model<MedicineLocation>,
+  category?: string,
+  session?: ClientSession | null,
+): Promise<WarehouseCoord> {
+  const preferredZone = resolveCategoryZone(category);
+  const zoneOrder = [preferredZone, ...MAIN_WAREHOUSE_ZONES.filter((z) => z !== preferredZone)];
+
+  const locQ = locationModel.find({ zone: { $in: [...MAIN_WAREHOUSE_ZONES] } }).select('zone rack shelf bin');
+  if (session) locQ.session(session);
+  const plannedLocs = await locQ.lean().exec();
+
+  const batchQ = batchModel
+    .find({
+      branchId: 'CENTRAL_WH',
+      'location.zone': { $in: [...MAIN_WAREHOUSE_ZONES] },
+      'location.slotType': { $ne: 'RESERVE' },
+      stock: { $gt: 0 },
+      status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+    })
+    .select('location');
+  if (session) batchQ.session(session);
+  const occupiedBatches = await batchQ.lean().exec();
+
+  const takenCoords = new Set<string>();
+  for (const l of plannedLocs as any[]) {
+    takenCoords.add(`${l.zone}:${l.rack}:${Number(l.shelf)}:${Number(l.bin)}`);
+  }
+  for (const b of occupiedBatches as any[]) {
+    if (b.location?.zone && b.location?.rack) {
+      takenCoords.add(`${b.location.zone}:${b.location.rack}:${Number(b.location.shelf || 1)}:${Number(b.location.bin || 1)}`);
+    }
+  }
+
+  for (const z of zoneOrder) {
+    for (let r = 1; r <= 4; r++) {
+      const rack = `${z}${r}`;
+      for (let s = 1; s <= 4; s++) {
+        for (let bin = 1; bin <= 10; bin++) {
+          const coord = `${z}:${rack}:${s}:${bin}`;
+          if (!takenCoords.has(coord)) {
+            return { zone: z, rack, shelf: s, bin, slotType: 'MAIN' };
+          }
+        }
+      }
+    }
+  }
+
+  // Kệ chính đã kín 960/960 ô -> xếp tạm vào Khu Dự Trữ (RESERVE)
+  return pickLeastLoadedReserveSlot(batchModel, session);
+}
