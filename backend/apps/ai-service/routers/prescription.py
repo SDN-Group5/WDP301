@@ -79,7 +79,7 @@ def get_chat_messages_collection():
 _chat_indexes_ensured = False
 
 
-def _ensure_chat_indexes():
+def ensure_chat_indexes():
     global _chat_indexes_ensured
     if _chat_indexes_ensured:
         return
@@ -731,7 +731,6 @@ async def chat_consult(req: ChatRequest, background_tasks: BackgroundTasks):
         # Bước 5: Lưu trực tiếp 2 tin nhắn (user + bot) vào MongoDB nếu đã đăng nhập
         if req.user_id and req.session_id:
             try:
-                _ensure_chat_indexes()
                 now_ms = int(time.time() * 1000)
                 time_str = time.strftime("%H:%M", time.localtime())
                 user_msg_doc = {
@@ -838,7 +837,6 @@ async def get_chat_sessions(user_id: str, page: int = 1, limit: int = 20):
     if not user_id:
         raise HTTPException(status_code=400, detail="Thiếu user_id")
     try:
-        _ensure_chat_indexes()
         page = max(1, page)
         limit = max(1, min(limit, 50))
         skip = (page - 1) * limit
@@ -908,7 +906,6 @@ async def get_chat_session_messages(
     if not user_id or not session_id:
         raise HTTPException(status_code=400, detail="Thiếu user_id hoặc session_id")
     try:
-        _ensure_chat_indexes()
         limit = max(1, min(limit, 100))
         msg_col = get_chat_messages_collection()
         query: dict[str, Any] = {"user_id": user_id, "session_id": session_id}
@@ -988,7 +985,6 @@ async def save_chat_session(req: SaveSessionRequest):
     if not req.user_id or not req.session_id:
         raise HTTPException(status_code=400, detail="Thiếu user_id hoặc session_id")
     try:
-        _ensure_chat_indexes()
         sessions_col = get_chat_sessions_collection()
         messages_col = get_chat_messages_collection()
         now = int(time.time() * 1000)

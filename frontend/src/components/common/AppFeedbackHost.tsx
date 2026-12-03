@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Info, ShieldAlert, X } from 'lucide-react';
 import {
   dismissToast,
@@ -60,9 +61,12 @@ export function AppFeedbackHost() {
   }, []);
 
   const activeDialog = feedback.dialogs[0];
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!activeDialog) return;
+
+    confirmButtonRef.current?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -74,12 +78,14 @@ export function AppFeedbackHost() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeDialog]);
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <>
       {/* Toast Stack */}
       {feedback.toasts.length > 0 && (
         <div
-          className="fixed top-4 right-4 z-[310] flex w-full max-w-sm flex-col gap-2 pointer-events-none px-4 sm:px-0"
+          className="fixed top-4 right-4 z-[999999] flex w-full max-w-sm flex-col gap-2 pointer-events-none px-4 sm:px-0"
           aria-live="polite"
         >
           {feedback.toasts.map((toast) => {
@@ -116,7 +122,7 @@ export function AppFeedbackHost() {
       {/* Dialog Modal */}
       {activeDialog && (
         <div
-          className="fixed inset-0 z-[300] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[999998] flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
           role="presentation"
           onClick={() => resolveCurrentDialog(false, activeDialog.id)}
         >
@@ -164,6 +170,7 @@ export function AppFeedbackHost() {
                 </button>
               )}
               <button
+                ref={confirmButtonRef}
                 type="button"
                 onClick={() => resolveCurrentDialog(true, activeDialog.id)}
                 className={`rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition-colors ${TONE_STYLES[activeDialog.tone].confirmBtn}`}
@@ -174,6 +181,7 @@ export function AppFeedbackHost() {
           </div>
         </div>
       )}
-    </>
+    </>,
+    document.body
   );
 }
