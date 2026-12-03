@@ -43,7 +43,7 @@ describe('WarehouseMapCacheHelper (Cache Versioning Sơ Đồ Kho)', () => {
   // 2. NHÓM GIÁ TRỊ BIÊN (Boundary Values)
   // =========================================================================
   describe('[Boundary Values] Delayed re-bump cho Kafka bất đồng bộ và giá trị biên', () => {
-    it('bumpWarehouseMapCacheVersion(true) kích hoạt thêm 1 nhịp bump sau 1000ms để tránh cache ngược dữ liệu cũ', async () => {
+    it('bumpWarehouseMapCacheVersion(true) kích hoạt đủ 2 nhịp bù trễ 1000ms và 3000ms để xử lý Kafka lag > 1s', async () => {
       jest.useFakeTimers();
       const cacheManager: any = {
         set: jest.fn().mockResolvedValue(undefined),
@@ -55,12 +55,17 @@ describe('WarehouseMapCacheHelper (Cache Versioning Sơ Đồ Kho)', () => {
       expect(cacheManager.set).toHaveBeenCalledTimes(1);
       expect(cacheManager.del).toHaveBeenCalledTimes(3);
 
-      // Chạy tiếp bộ đếm 1000ms cho nhịp thứ hai
+      // Nhịp thứ hai sau 1000ms
       jest.advanceTimersByTime(1000);
       await Promise.resolve();
-
       expect(cacheManager.set).toHaveBeenCalledTimes(2);
       expect(cacheManager.del).toHaveBeenCalledTimes(6);
+
+      // Nhịp thứ ba sau thêm 2000ms (tổng 3000ms từ lúc emit)
+      jest.advanceTimersByTime(2000);
+      await Promise.resolve();
+      expect(cacheManager.set).toHaveBeenCalledTimes(3);
+      expect(cacheManager.del).toHaveBeenCalledTimes(9);
     });
 
     it('getWarehouseMapCacheVersion trả về 1 khi giá trị cache <= 0, NaN hoặc chưa khởi tạo', async () => {

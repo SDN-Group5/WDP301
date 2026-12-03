@@ -73,6 +73,7 @@ async function reconcileWarehouseLocations(db, options = {}) {
 
   const dryRun = options.apply ? false : true;
   const replenish = Boolean(options.replenish);
+  const skipStockSync = Boolean(options.skipStockSync);
   const medicinesCol = db.collection('medicines');
   const locationsCol = db.collection('medicinelocations');
   const batchesCol = db.collection('medicinebatches');
@@ -436,20 +437,26 @@ async function reconcileWarehouseLocations(db, options = {}) {
   }
 
   const medicineStockFixes = [];
-  for (const med of medicines) {
-    const mid = String(med._id);
-    const expectedStock = centralActiveSumByMed.get(mid) || 0;
-    const expectedStatus = expectedStock > 0 ? 'In Stock' : 'Out of Stock';
-    if ((med.stock || 0) !== expectedStock) {
-      medicineStockFixes.push({
-        medicineId: med._id,
-        name: med.name,
-        oldStock: med.stock || 0,
-        newStock: expectedStock,
-        newStatus: expectedStatus,
-      });
+  if (!skipStockSync) {
+    for (const med of medicines) {
+      const mid = String(med._id);
+      const expectedStock = centralActiveSumByMed.get(mid) || 0;
+      const expectedStatus = expectedStock > 0 ? 'In Stock' : 'Out of Stock';
+      if ((med.stock || 0) !== expectedStock) {
+        medicineStockFixes.push({
+          medicineId: med._id,
+          name: med.name,
+          oldStock: med.stock || 0,
+          stockMissing: med.stock === undefined || med.stock === null,
+          newStock: expectedStock,
+          newStatus: expectedStatus,
+        });
+      }
     }
   }
+
+  let appliedMedicineStockFixesCount = 0;
+  let skippedConcurrentStockUpdatesCount = 0;
 
   // Thực thi ghi DB nếu --apply được bật
   if (!dryRun) {
@@ -508,17 +515,31 @@ async function reconcileWarehouseLocations(db, options = {}) {
       );
     }
 
-    for (const ms of medicineStockFixes) {
-      await medicinesCol.updateOne(
-        { _id: ms.medicineId },
-        { $set: { stock: ms.newStock, status: ms.newStatus } },
-      );
+    if (!skipStockSync) {
+      for (const ms of medicineStockFixes) {
+        // Cập nhật lạc quan (Compare-And-Set): chỉ ghi nếu tồn kho hiện tại vẫn khớp snapshot ban đầu để tránh ghi đè traffic thật
+        const casFilter = ms.stockMissing
+          ? { _id: ms.medicineId, $or: [{ stock: 0 }, { stock: null }, { stock: { $exists: false } }] }
+          : { _id: ms.medicineId, stock: ms.oldStock };
+        const updateRes = await medicinesCol.updateOne(
+          casFilter,
+          { $set: { stock: ms.newStock, status: ms.newStatus } },
+        );
+        const modifiedCount =
+          updateRes && typeof updateRes.modifiedCount === 'number' ? updateRes.modifiedCount : 1;
+        if (modifiedCount > 0) {
+          appliedMedicineStockFixesCount++;
+        } else {
+          skippedConcurrentStockUpdatesCount++;
+        }
+      }
     }
   }
 
   return {
     mode: dryRun ? 'DRY_RUN' : 'APPLIED',
     replenishEnabled: replenish,
+    skipStockSync,
     summary: {
       batchRelocationsCount: batchRelocations.length,
       reserveSlotTypeFixesCount: reserveSlotTypeFixes.length,
@@ -532,6 +553,8 @@ async function reconcileWarehouseLocations(db, options = {}) {
       binStatusFixesCount: binStatusFixes.length,
       legacyCurrentStockRemovedCount: legacyCurrentStockCount,
       medicineStockFixesCount: medicineStockFixes.length,
+      appliedMedicineStockFixesCount,
+      skippedConcurrentStockUpdatesCount,
     },
     details: {
       batchRelocations,
@@ -557,6 +580,7 @@ if (require.main === module) {
     const args = process.argv.slice(2);
     const apply = args.includes('--apply');
     const replenish = args.includes('--replenish');
+    const skipStockSync = args.includes('--skip-stock-sync');
     const rawUri = process.env.MONGODB_INVENTORY_URI || process.env.MONGODB_URI;
 
     if (!rawUri) {
@@ -594,7 +618,7 @@ if (require.main === module) {
         console.log(`💾 Đã sao lưu dữ liệu gốc tại: ${backupFile}`);
       }
 
-      const report = await reconcileWarehouseLocations(db, { apply, replenish });
+      const report = await reconcileWarehouseLocations(db, { apply, replenish, skipStockSync });
       console.log(`\n📊 BÁO CÁO ĐỐI SOÁT & CHUẨN HÓA SƠ ĐỒ KHO (${replenish ? 'CÁCH 2: PHƯƠNG ÁN A + CHÂM HÀNG KỆ CHÍNH' : 'PHƯƠNG ÁN A'}):`);
       console.log(JSON.stringify(report, null, 2));
     } finally {

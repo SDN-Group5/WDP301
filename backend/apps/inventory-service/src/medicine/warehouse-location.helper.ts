@@ -1,3 +1,4 @@
+import { RpcException } from '@nestjs/microservices';
 import { ClientSession, Model } from 'mongoose';
 import { MedicineBatch } from './schemas/medicine-batch.schema';
 import { MedicineLocation } from './schemas/medicine-location.schema';
@@ -272,4 +273,127 @@ export async function findAvailableBinOrReserve(
 
   // Kệ chính đã kín 960/960 ô -> xếp tạm vào Khu Dự Trữ (RESERVE)
   return pickLeastLoadedReserveSlot(batchModel, session);
+}
+
+/**
+ * Kiểm tra ràng buộc "1 Thuốc = Tối đa 1 Ô Kệ Chính (MAIN)":
+ * Nếu thuốc đã được quy hoạch tại một ô MAIN khác và ô đó vẫn còn tồn kho thực tế > 0
+ * (ngoài các lô đang được di dời cùng đợt trong excludeBatchIds), chặn ngay (HTTP 409) để tránh mồ côi lô cũ.
+ */
+export async function ensureNoActiveStockAtOtherMainBin(
+  batchModel: Model<MedicineBatch>,
+  locationModel: Model<MedicineLocation> | undefined,
+  medicineId: string,
+  targetCoord: WarehouseCoord,
+  session?: ClientSession | null,
+  excludeBatchIds: any[] = [],
+): Promise<any> {
+  if (!locationModel || !medicineId) return null;
+
+  const locQ: any = locationModel.findOne({ medicineId });
+  if (session && typeof locQ?.session === 'function') locQ.session(session);
+  const existingLoc = typeof locQ?.lean === 'function' ? await locQ.lean().exec() : await locQ.exec();
+  if (!existingLoc) return null;
+
+  const isSameBin =
+    existingLoc.zone === targetCoord.zone &&
+    existingLoc.rack === targetCoord.rack &&
+    Number(existingLoc.shelf) === Number(targetCoord.shelf) &&
+    Number(existingLoc.bin) === Number(targetCoord.bin);
+
+  if (isSameBin) return existingLoc;
+
+  const countFilter: any = {
+    branchId: 'CENTRAL_WH',
+    medicineId,
+    'location.zone': existingLoc.zone,
+    'location.rack': existingLoc.rack,
+    'location.shelf': Number(existingLoc.shelf),
+    'location.bin': Number(existingLoc.bin),
+    'location.slotType': { $ne: 'RESERVE' },
+    stock: { $gt: 0 },
+    status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+  };
+  if (excludeBatchIds.length > 0) {
+    countFilter._id = { $nin: excludeBatchIds };
+  }
+
+  let activeAtOldMain = 0;
+  if (typeof (batchModel as any).countDocuments === 'function') {
+    const cq: any = batchModel.countDocuments(countFilter);
+    if (session && typeof cq?.session === 'function') cq.session(session);
+    activeAtOldMain = await cq.exec();
+  } else {
+    const found = await execBoundedLeanFind(batchModel.find(countFilter), '_id', 10, session);
+    activeAtOldMain = found.length;
+  }
+
+  if (activeAtOldMain > 0) {
+    throw new RpcException({
+      statusCode: 409,
+      message: `Thuốc này đang còn tồn kho tại ô Kệ chính ${existingLoc.zone}-${existingLoc.rack}-T${existingLoc.shelf}-B${existingLoc.bin}. Theo chuẩn GSP, phải dời hết tồn ở ô cũ trước khi gán ô Kệ chính mới!`,
+    });
+  }
+
+  return existingLoc;
+}
+
+/**
+ * Chiếm/cập nhật khóa duy nhất trên MedicineLocation TRƯỚC khi ghi batchModel
+ * để ngăn race condition trộn 2 SKU trên MongoDB standalone (fallback không transaction).
+ */
+export async function claimMainLocationSlot(
+  batchModel: Model<MedicineBatch>,
+  locationModel: Model<MedicineLocation> | undefined,
+  params: {
+    medicineId: string;
+    medicineName: string;
+    unit: string;
+    location: WarehouseCoord;
+    binStatus?: 'OCCUPIED' | 'EMPTY';
+    maxCapacity?: number;
+    excludeBatchIds?: any[];
+  },
+  session?: ClientSession | null,
+): Promise<any> {
+  if (!locationModel) return null;
+
+  await ensureNoActiveStockAtOtherMainBin(
+    batchModel,
+    locationModel,
+    params.medicineId,
+    params.location,
+    session,
+    params.excludeBatchIds || [],
+  );
+
+  try {
+    const upsertOp: any = locationModel.findOneAndUpdate(
+      { medicineId: params.medicineId },
+      {
+        $set: {
+          medicineId: params.medicineId,
+          medicineName: params.medicineName || 'Dược phẩm',
+          unit: params.unit || 'Hộp',
+          zone: params.location.zone,
+          rack: params.location.rack,
+          shelf: Number(params.location.shelf),
+          bin: Number(params.location.bin),
+          binStatus: params.binStatus || 'OCCUPIED',
+          ...(params.maxCapacity ? { maxCapacity: params.maxCapacity } : {}),
+        },
+      },
+      { upsert: true, new: true },
+    );
+    if (session && typeof upsertOp?.session === 'function') upsertOp.session(session);
+    return await upsertOp.exec();
+  } catch (err: any) {
+    if (err?.code === 11000) {
+      throw new RpcException({
+        statusCode: 409,
+        message: 'Ô Kệ chính đích vừa được người khác gán cho thuốc khác (xung đột đồng thời). Vui lòng chọn ô trống khác!',
+      });
+    }
+    throw err;
+  }
 }

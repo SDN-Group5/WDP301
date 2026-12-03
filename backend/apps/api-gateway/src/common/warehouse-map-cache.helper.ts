@@ -17,7 +17,7 @@ export async function getWarehouseMapCacheVersion(cacheManager?: Cache): Promise
 
 /**
  * Tăng phiên bản cache Sơ đồ kho và xóa các key cố định cũ.
- * Khi isAsyncEvent = true (Kafka emit), tự động bump thêm 1 nhịp sau 1000ms để tránh cache ngược dữ liệu cũ trong lúc consumer đang ghi DB.
+ * Khi isAsyncEvent = true (Kafka emit), tự động bump thêm nhịp 1000ms và 3000ms để xử lý trường hợp consumer bị trễ > 1s.
  */
 export async function bumpWarehouseMapCacheVersion(
   cacheManager?: Cache,
@@ -42,11 +42,13 @@ export async function bumpWarehouseMapCacheVersion(
   await doBump();
 
   if (isAsyncEvent) {
-    const timer = setTimeout(() => {
-      void doBump();
-    }, 1000);
-    if (typeof (timer as any).unref === 'function') {
-      (timer as any).unref();
+    for (const delayMs of [1000, 3000]) {
+      const timer = setTimeout(() => {
+        void doBump();
+      }, delayMs);
+      if (typeof (timer as any).unref === 'function') {
+        (timer as any).unref();
+      }
     }
   }
 }

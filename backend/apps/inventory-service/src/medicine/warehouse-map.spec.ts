@@ -590,6 +590,237 @@ describe('Warehouse Location Helper & MedicineService Map APIs', () => {
       const bin3 = shelf2?.bins.find((b: any) => b.binNo === 3);
       expect(bin3?.status).toBe('QUARANTINED');
       expect(bin3?.hasQuarantined).toBe(true);
+      expect(bin3?.currentStock).toBe(0);
+    });
+
+    it('ATK-02: assignMedicineLocation ném RpcException 409 nếu ô MAIN cũ của thuốc vẫn còn tồn kho > 0', async () => {
+      const medId = new Types.ObjectId().toString();
+      const medicineModel: any = {
+        findById: jest.fn().mockReturnValue(createChain({ _id: medId, name: 'Thuốc Tồn Kệ Cũ', unit: 'Hộp' })),
+      };
+      const batchModel: any = {
+        findOne: jest.fn().mockReturnValue(createChain(null)),
+        countDocuments: jest.fn().mockReturnValue({
+          session: jest.fn().mockReturnThis(),
+          exec: jest.fn().mockResolvedValue(2),
+        }),
+        find: jest.fn().mockReturnValue(createChain([])),
+      };
+      const locationModel: any = {
+        findOne: jest.fn().mockReturnValue(
+          createChain({
+            medicineId: medId,
+            zone: 'A',
+            rack: 'A1',
+            shelf: 1,
+            bin: 1,
+          }),
+        ),
+        findOneAndUpdate: jest.fn(),
+      };
+
+      const service = new MedicineService(
+        medicineModel,
+        batchModel,
+        locationModel,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      await expect(
+        service.assignMedicineLocation({
+          medicineId: medId,
+          zone: 'B',
+          rack: 'B1',
+          shelf: 2,
+          bin: 3,
+        }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 409 }),
+      });
+      expect(locationModel.findOneAndUpdate).not.toHaveBeenCalled();
+    });
+
+    it('ATK-05: getShelfLayout không để lô EXPIRED/QUARANTINED che lấp cảnh báo LOW_STOCK của lô khả dụng', async () => {
+      const threshold = Math.round(DEFAULT_BIN_CAPACITY * LOW_STOCK_RATIO); // 40 với capacity 200
+      const batchModel: any = {
+        find: jest
+          .fn()
+          .mockReturnValueOnce(
+            createChain([
+              {
+                medicineId: 'm-mix',
+                stock: threshold - 20, // 20 khả dụng -> LOW_STOCK (< 40)
+                expDate: new Date('2029-01-01'),
+                status: 'ACTIVE',
+                location: { zone: 'A', rack: 'A1', shelf: 1, bin: 4, slotType: 'MAIN' },
+              },
+              {
+                medicineId: 'm-mix',
+                stock: 150, // 150 hết hạn không được cộng vào tồn khả dụng
+                expDate: new Date('2020-01-01'),
+                status: 'ACTIVE',
+                location: { zone: 'A', rack: 'A1', shelf: 1, bin: 4, slotType: 'MAIN' },
+              },
+              {
+                medicineId: 'm-mix',
+                stock: 80, // 80 cách ly cũng không được cộng vào tồn khả dụng
+                expDate: new Date('2029-01-01'),
+                status: 'QUARANTINED',
+                location: { zone: 'A', rack: 'A1', shelf: 1, bin: 4, slotType: 'MAIN' },
+              },
+            ]),
+          )
+          .mockReturnValueOnce(createChain([])),
+      };
+      const locationModel: any = {
+        find: jest.fn().mockReturnValue(createChain([])),
+      };
+      const medicineModel: any = {
+        find: jest.fn().mockReturnValue(createChain([{ _id: 'm-mix', name: 'Thuốc Hỗn Hợp', unit: 'Hộp' }])),
+      };
+
+      const service = new MedicineService(
+        medicineModel,
+        batchModel,
+        locationModel,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const layout = await service.getShelfLayout({ zone: 'A', rack: 'A1' });
+      const shelf1 = layout.find((s: any) => s.shelfNo === 1);
+      const bin4 = shelf1?.bins.find((b: any) => b.binNo === 4);
+      expect(bin4?.currentStock).toBe(threshold - 20);
+      expect(bin4?.physicalStock).toBe(threshold - 20 + 230);
+      expect(bin4?.status).toBe('LOW_STOCK');
+    });
+
+    it('ATK-05: warehouseSearch loại trừ tồn EXPIRED, QUARANTINED và DISPOSED khỏi stock/mainStock/reserveStock', async () => {
+      const medId = new Types.ObjectId();
+      const medicineModel: any = {
+        find: jest.fn().mockReturnValue(createChain([
+          { _id: medId, name: 'Amoxicillin 500mg', sku: 'AMX500', category: 'Kháng sinh', unit: 'Hộp' },
+        ])),
+      };
+      const batchModel: any = {
+        find: jest.fn().mockReturnValue(createChain([
+          {
+            medicineId: medId,
+            stock: 30,
+            status: 'ACTIVE',
+            expDate: new Date('2029-01-01'),
+            location: { zone: 'A', rack: 'A1', shelf: 1, bin: 1, slotType: 'MAIN' },
+          },
+          {
+            medicineId: medId,
+            stock: 100,
+            status: 'ACTIVE',
+            expDate: new Date('2020-01-01'), // hết hạn
+            location: { zone: 'A', rack: 'A1', shelf: 1, bin: 1, slotType: 'MAIN' },
+          },
+          {
+            medicineId: medId,
+            stock: 50,
+            status: 'QUARANTINED', // cách ly
+            expDate: new Date('2029-01-01'),
+            location: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1, slotType: 'RESERVE' },
+          },
+          {
+            medicineId: medId,
+            stock: 20,
+            status: 'ACTIVE',
+            expDate: new Date('2029-06-01'),
+            location: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 2, slotType: 'RESERVE' },
+          },
+        ])),
+      };
+      const locationModel: any = {
+        find: jest.fn().mockReturnValue(createChain([])),
+      };
+
+      const service = new MedicineService(
+        medicineModel,
+        batchModel,
+        locationModel,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const results = await service.warehouseSearch('Amoxicillin');
+      expect(results).toHaveLength(1);
+      expect(results[0].mainStock).toBe(30);
+      expect(results[0].reserveStock).toBe(20);
+      expect(results[0].stock).toBe(50);
+    });
+
+    it('ATK-01: relocateBin khóa MedicineLocation TRƯỚC khi gọi updateMany để chống race condition trên standalone MongoDB', async () => {
+      const medId = new Types.ObjectId().toString();
+      const callOrder: string[] = [];
+
+      const batchModel: any = {
+        db: {
+          transaction: jest.fn().mockRejectedValue(new Error('Transaction numbers are only allowed on a replica set member')),
+        },
+        find: jest.fn().mockReturnValue(createChain([
+          {
+            _id: new Types.ObjectId(),
+            medicineId: medId,
+            stock: 40,
+            location: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1, slotType: 'RESERVE' },
+          },
+        ])),
+        findOne: jest.fn().mockReturnValue(createChain(null)),
+        countDocuments: jest.fn().mockReturnValue({
+          session: jest.fn().mockReturnThis(),
+          exec: jest.fn().mockResolvedValue(0),
+        }),
+        updateMany: jest.fn().mockImplementation(() => {
+          callOrder.push('batch.updateMany');
+          return createChain({ modifiedCount: 1 });
+        }),
+      };
+
+      const locationModel: any = {
+        findOne: jest.fn().mockReturnValue(createChain(null)),
+        findOneAndUpdate: jest.fn().mockImplementation(() => {
+          callOrder.push('location.findOneAndUpdate');
+          return createChain({ medicineId: medId, zone: 'A', rack: 'A1', shelf: 1, bin: 2 });
+        }),
+        updateOne: jest.fn().mockReturnValue(createChain({ modifiedCount: 1 })),
+      };
+
+      const medicineModel: any = {
+        findById: jest.fn().mockReturnValue(createChain({ _id: medId, name: 'Thuốc A', unit: 'Hộp' })),
+      };
+
+      const service = new MedicineService(
+        medicineModel,
+        batchModel,
+        locationModel,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      await service.relocateBin({
+        fromLocation: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1 },
+        toLocation: { zone: 'A', rack: 'A1', shelf: 1, bin: 2 },
+      });
+
+      expect(callOrder[0]).toBe('location.findOneAndUpdate');
+      expect(callOrder[1]).toBe('batch.updateMany');
     });
   });
 });

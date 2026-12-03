@@ -6,10 +6,12 @@ const { reconcileWarehouseLocations } = require('../../../scripts/reconcile-ware
 function createMockCollection(initialDocs: any[]) {
   const docs = initialDocs.map((d) => ({ ...d, location: d.location ? { ...d.location } : d.location }));
 
-  const matchFilter = (doc: any, filter: any = {}) => {
+  const matchFilter = (doc: any, filter: any = {}): boolean => {
     for (const [k, v] of Object.entries(filter)) {
-      if (k === 'currentStock' && v && typeof v === 'object' && '$exists' in (v as any)) {
-        const exists = doc.currentStock !== undefined;
+      if (k === '$or' && Array.isArray(v)) {
+        if (!v.some((sub: any) => matchFilter(doc, sub))) return false;
+      } else if (v && typeof v === 'object' && '$exists' in (v as any)) {
+        const exists = doc[k] !== undefined;
         if (exists !== Boolean((v as any).$exists)) return false;
       } else if (k === '_id' && v && typeof v === 'object' && '$in' in (v as any)) {
         if (!(v as any).$in.some((id: any) => String(id) === String(doc._id))) return false;
@@ -269,6 +271,8 @@ describe('reconcileWarehouseLocations (Phương án A - Dry Run & Apply)', () =>
         binStatusFixesCount: 0,
         legacyCurrentStockRemovedCount: 0,
         medicineStockFixesCount: 0,
+        appliedMedicineStockFixesCount: 0,
+        skippedConcurrentStockUpdatesCount: 0,
       });
     });
   });
@@ -445,6 +449,48 @@ describe('reconcileWarehouseLocations (Phương án A - Dry Run & Apply)', () =>
       for (const b of db._cols.medicinebatches._docs) {
         expect(b.location.zone).toBe('RESERVE');
       }
+    });
+
+    it('ATK-04: bỏ qua cập nhật medicines.stock khi có traffic đổi tồn kho đồng thời (CAS) hoặc bật --skip-stock-sync', async () => {
+      const db = buildMockDb({
+        medicines: [
+          { _id: 'med-cas', name: 'Thuốc Đang Giao Dịch', stock: 999, status: 'In Stock' },
+        ],
+        medicinelocations: [],
+        medicinebatches: [
+          {
+            _id: 'b-cas',
+            branchId: 'CENTRAL_WH',
+            medicineId: 'med-cas',
+            stock: 50,
+            status: 'ACTIVE',
+            location: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1, slotType: 'RESERVE' },
+          },
+        ],
+      });
+
+      // Giả lập thuốc bị thay đổi tồn kho bởi giao dịch khác trước bước updateOne của script
+      const origUpdateOne = db._cols.medicines.updateOne;
+      db._cols.medicines.updateOne = async (filter: any, update: any) => {
+        if (filter && filter._id === 'med-cas') {
+          db._cols.medicines._docs[0].stock = 1234;
+        }
+        return origUpdateOne(filter, update);
+      };
+
+      const casReport = await reconcileWarehouseLocations(db, { apply: true, replenish: false });
+      expect(casReport.summary.medicineStockFixesCount).toBe(1);
+      expect(casReport.summary.appliedMedicineStockFixesCount).toBe(0);
+      expect(casReport.summary.skippedConcurrentStockUpdatesCount).toBe(1);
+      expect(db._cols.medicines._docs[0].stock).toBe(1234);
+
+      const skipReport = await reconcileWarehouseLocations(db, {
+        apply: true,
+        replenish: false,
+        skipStockSync: true,
+      });
+      expect(skipReport.skipStockSync).toBe(true);
+      expect(skipReport.summary.medicineStockFixesCount).toBe(0);
     });
   });
 });

@@ -17,7 +17,9 @@ import {
   LOW_STOCK_RATIO,
   MAIN_WAREHOUSE_ZONES,
   RESERVE_RACKS,
+  claimMainLocationSlot,
   findAvailableBinOrReserve,
+  pickLeastLoadedReserveSlot,
   syncBinLocationsStatus,
 } from './warehouse-location.helper';
 
@@ -2721,6 +2723,7 @@ export class MedicineService implements OnModuleInit {
                     $and: [
                       { $gt: ['$stock', 0] },
                       { $lt: ['$stock', Math.round(DEFAULT_BIN_CAPACITY * LOW_STOCK_RATIO)] },
+                      { $ne: ['$status', 'QUARANTINED'] },
                       {
                         $or: [
                           { $eq: ['$expDate', null] },
@@ -3217,22 +3220,23 @@ export class MedicineService implements OnModuleInit {
         } else {
           targetLoc = await findAvailableBinOrReserve(this.batchModel, this.locationModel, med?.category);
           if (this.locationModel && targetLoc.slotType === 'MAIN') {
-            await this.locationModel.findOneAndUpdate(
-              { medicineId: String(batch.medicineId) },
-              {
-                $set: {
-                  medicineId: String(batch.medicineId),
-                  medicineName: med?.name || 'Dược phẩm',
-                  unit: med?.unit || 'Hộp',
-                  zone: targetLoc.zone,
-                  rack: targetLoc.rack,
-                  shelf: targetLoc.shelf,
-                  bin: targetLoc.bin,
-                  binStatus: (batch.stock || 0) > 0 ? 'OCCUPIED' : 'EMPTY',
-                },
-              },
-              { upsert: true },
-            ).exec();
+            try {
+              // Khóa slot trên MedicineLocation TRƯỚC khi ghi batch để chống race condition
+              await claimMainLocationSlot(this.batchModel, this.locationModel, {
+                medicineId: String(batch.medicineId),
+                medicineName: med?.name || 'Dược phẩm',
+                unit: med?.unit || 'Hộp',
+                location: targetLoc,
+                binStatus: (batch.stock || 0) > 0 ? 'OCCUPIED' : 'EMPTY',
+                excludeBatchIds: [batch._id],
+              });
+            } catch (claimErr: any) {
+              if (claimErr instanceof RpcException && (claimErr.getError() as any)?.statusCode === 409) {
+                targetLoc = await pickLeastLoadedReserveSlot(this.batchModel);
+              } else {
+                throw claimErr;
+              }
+            }
           }
         }
 
@@ -3284,12 +3288,16 @@ export class MedicineService implements OnModuleInit {
       const medObjectIds = medIds.map(id => new Types.ObjectId(id));
       const allMedIds: any[] = [...medIds, ...medObjectIds];
 
-      // 1. Lấy tất cả batch ở CENTRAL_WH của các thuốc tìm thấy (không lọc cứng stock > 0 để tránh ẩn thuốc hết hàng trên kệ)
+      // 1. Lấy tất cả batch ở CENTRAL_WH của các thuốc tìm thấy (loại bỏ DELETED/REMOVED/DISPOSED)
       const centralBatches = await this.batchModel.find({
         medicineId: { $in: allMedIds },
         branchId: 'CENTRAL_WH',
-        status: { $nin: ['DELETED', 'REMOVED'] },
+        status: { $nin: ['DELETED', 'REMOVED', 'DISPOSED'] },
       }, { medicineId: 1, location: 1, batchNo: 1, stock: 1, status: 1, expDate: 1 }).lean().exec();
+      const now = new Date();
+      // Chỉ cộng vào tồn khả dụng các lô không bị cách ly và chưa hết hạn
+      const isUsableBatch = (b: any) =>
+        b?.status !== 'QUARANTINED' && (!b?.expDate || new Date(b.expDate) >= now);
 
       // 2. Lấy vị trí cố định từ medicinelocations (960 thùng chuẩn GSP)
       const fixedLocations = await this.locationModel.find({
@@ -3323,11 +3331,19 @@ export class MedicineService implements OnModuleInit {
         const reserveBatches = batches.filter(b => b.location?.slotType === 'RESERVE' || b.location?.zone === 'RESERVE');
 
         if (mainBatches.length > 0) {
-          // Ưu tiên lô còn tồn > 0, nếu không thì lấy lô đầu tiên
-          const bestBatch = mainBatches.find(b => (b.stock || 0) > 0) || mainBatches[0];
-          const mainStock = mainBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
-          const reserveStock = reserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const usableMainBatches = mainBatches.filter(isUsableBatch);
+          const usableReserveBatches = reserveBatches.filter(isUsableBatch);
+          // Ưu tiên lô khả dụng còn tồn > 0, fallback sang lô đầu tiên để vẫn giữ định vị kệ
+          const bestBatch =
+            usableMainBatches.find(b => (b.stock || 0) > 0) ||
+            mainBatches.find(b => (b.stock || 0) > 0) ||
+            mainBatches[0];
+          const mainStock = usableMainBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const reserveStock = usableReserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
           const totalStock = mainStock + reserveStock;
+          const physicalStock =
+            mainBatches.reduce((acc, b) => acc + (b.stock || 0), 0) +
+            reserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
           const targetId = bestBatch.location?.bin
             ? `bin-${bestBatch.location.zone}-${bestBatch.location.rack}-${bestBatch.location.shelf}-${bestBatch.location.bin}`
             : `${bestBatch.location.zone}-${bestBatch.location.rack}-${bestBatch.location.shelf}`;
@@ -3344,6 +3360,7 @@ export class MedicineService implements OnModuleInit {
               location: bestBatch.location,
               targetId,
               stock: totalStock,
+              physicalStock,
               mainStock,
               reserveStock,
               status: totalStock > 0 ? (bestBatch.status || 'ACTIVE') : 'OUT_OF_STOCK',
@@ -3378,8 +3395,13 @@ export class MedicineService implements OnModuleInit {
           }
         } else if (reserveBatches.length > 0) {
           // Thuốc nằm trong Khu Lưu Trữ Dự Trữ (RESERVE)
-          const bestBatch = reserveBatches.find(b => (b.stock || 0) > 0) || reserveBatches[0];
-          const totalStock = reserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const usableReserveBatches = reserveBatches.filter(isUsableBatch);
+          const bestBatch =
+            usableReserveBatches.find(b => (b.stock || 0) > 0) ||
+            reserveBatches.find(b => (b.stock || 0) > 0) ||
+            reserveBatches[0];
+          const totalStock = usableReserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
+          const physicalStock = reserveBatches.reduce((acc, b) => acc + (b.stock || 0), 0);
           const targetId = bestBatch.location?.bin
             ? `bin-${bestBatch.location.zone || 'RESERVE'}-${bestBatch.location.rack || 'RES1'}-${bestBatch.location.shelf || 1}-${bestBatch.location.bin}`
             : 'RESERVE';
@@ -3396,7 +3418,8 @@ export class MedicineService implements OnModuleInit {
               location: bestBatch.location || { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1, slotType: 'RESERVE' },
               targetId,
               stock: totalStock,
-              status: bestBatch.status || 'ACTIVE',
+              physicalStock,
+              status: totalStock > 0 ? (bestBatch.status || 'ACTIVE') : 'OUT_OF_STOCK',
               isReserve: true
             });
           }
@@ -3601,11 +3624,14 @@ export class MedicineService implements OnModuleInit {
         status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
       }).limit(500).lean().exec();
 
-      // Tính tổng stock, danh sách medicineIds và trạng thái theo từng bin
+      // Tính tổng tồn vật lý, tồn khả dụng (loại bỏ QUARANTINED và EXPIRED), danh sách medicineIds theo từng bin
+      const now = new Date();
       const binStockMap = new Map<string, {
         stock: number;
+        usableStock: number;
         activeNonQuarantinedStock: number;
         nearestExpDate: Date | null;
+        nearestUsableExpDate: Date | null;
         hasReserveBatch: boolean;
         hasQuarantined: boolean;
         medicineId?: string;
@@ -3618,18 +3644,28 @@ export class MedicineService implements OnModuleInit {
         const key = `${Number(batch.location?.shelf || 1)}-${binNo}`;
         const current = binStockMap.get(key) || {
           stock: 0,
+          usableStock: 0,
           activeNonQuarantinedStock: 0,
           nearestExpDate: null,
+          nearestUsableExpDate: null,
           hasReserveBatch: false,
           hasQuarantined: false,
           medicineId: batch.medicineId,
           medicineIds: new Set<string>(),
         };
+        const batchExpDate = batch.expDate ? new Date(batch.expDate) : null;
+        const isExpiredBatch = Boolean(batchExpDate && batchExpDate < now);
         current.stock += batch.stock;
         if (batch.status === 'QUARANTINED') {
           current.hasQuarantined = true;
         } else {
           current.activeNonQuarantinedStock += batch.stock;
+          if (!isExpiredBatch) {
+            current.usableStock += batch.stock;
+            if (batchExpDate && (!current.nearestUsableExpDate || batchExpDate < current.nearestUsableExpDate)) {
+              current.nearestUsableExpDate = batchExpDate;
+            }
+          }
         }
         if (!current.medicineId && batch.medicineId) {
           current.medicineId = batch.medicineId;
@@ -3638,8 +3674,8 @@ export class MedicineService implements OnModuleInit {
           current.medicineIds.add(batch.medicineId.toString());
           medicineIdsToFetch.add(batch.medicineId.toString());
         }
-        if (batch.status !== 'QUARANTINED' && (!current.nearestExpDate || batch.expDate < current.nearestExpDate)) {
-          current.nearestExpDate = batch.expDate;
+        if (batch.status !== 'QUARANTINED' && batchExpDate && (!current.nearestExpDate || batchExpDate < current.nearestExpDate)) {
+          current.nearestExpDate = batchExpDate;
         }
         binStockMap.set(key, current);
       }
@@ -3665,23 +3701,25 @@ export class MedicineService implements OnModuleInit {
       }, { medicineId: 1 }).limit(5000).lean().exec();
       const reserveMedSet = new Set(reserveBatches.map(b => b.medicineId?.toString()));
 
-      // Helper: tính status từ stock, expDate và trạng thái cách ly QUARANTINED
-      const now = new Date();
+      // Helper: tính status từ tồn vật lý, tồn khả dụng (loại bỏ EXPIRED/QUARANTINED), hạn dùng và sức chứa
       const getStatus = (
-        stock: number,
+        physicalStock: number,
+        usableStock: number,
         expDate: Date | null,
         maxCapacity: number,
         hasQuarantined: boolean,
         activeNonQuarantinedStock: number,
       ): string => {
-        if (!stock || stock === 0) return 'EMPTY';
-        if (hasQuarantined && activeNonQuarantinedStock === 0) return 'QUARANTINED';
-        if (expDate && expDate < now) return 'EXPIRED';
+        if (!physicalStock || physicalStock === 0) return 'EMPTY';
+        if (usableStock === 0) {
+          if (hasQuarantined && activeNonQuarantinedStock === 0) return 'QUARANTINED';
+          return 'EXPIRED';
+        }
         if (expDate) {
           const daysToExp = Math.floor((expDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
           if (daysToExp <= 90) return 'NEAR_EXPIRY';
         }
-        if (maxCapacity > 0 && stock / maxCapacity < LOW_STOCK_RATIO) return 'LOW_STOCK';
+        if (maxCapacity > 0 && usableStock / maxCapacity < LOW_STOCK_RATIO) return 'LOW_STOCK';
         return 'NORMAL';
       };
 
@@ -3694,8 +3732,9 @@ export class MedicineService implements OnModuleInit {
           const loc = locationMap.get(key);
           const stockInfo = binStockMap.get(key);
           const maxCap = loc?.maxCapacity || DEFAULT_BIN_CAPACITY;
-          const currentStock = stockInfo?.stock || 0;
-          const nearestExpDate = stockInfo?.nearestExpDate || null;
+          const physicalStock = stockInfo?.stock || 0;
+          const usableStock = stockInfo?.usableStock || 0;
+          const nearestExpDate = stockInfo?.nearestUsableExpDate || stockInfo?.nearestExpDate || null;
           const fallbackMed = stockInfo?.medicineId ? fallbackMedMap.get(stockInfo.medicineId.toString()) : null;
           const medId = stockInfo?.medicineId || loc?.medicineId || null;
           const distinctMedCount = stockInfo?.medicineIds?.size || 0;
@@ -3713,11 +3752,13 @@ export class MedicineService implements OnModuleInit {
             medicineName: medName,
             medicineCount: distinctMedCount,
             unit: unit,
-            currentStock,
+            currentStock: usableStock,
+            physicalStock,
             maxCapacity: maxCap,
-            status: (loc || currentStock > 0)
+            status: (loc || physicalStock > 0)
               ? getStatus(
-                  currentStock,
+                  physicalStock,
+                  usableStock,
                   nearestExpDate,
                   maxCap,
                   Boolean(stockInfo?.hasQuarantined),
@@ -3961,24 +4002,21 @@ export class MedicineService implements OnModuleInit {
       }).select('stock').limit(500).lean().exec();
       const totalAtBin = existingStockBatches.reduce((sum, b: any) => sum + Number(b.stock || 0), 0);
 
-      // Upsert: nếu đã có vị trí cho thuốc này → cập nhật, chưa có → tạo mới
-      const updated = await this.locationModel.findOneAndUpdate(
-        { medicineId },
-        {
-          $set: {
-            medicineId,
-            medicineName: medicine.name,
-            unit: medicine.unit || 'Hộp',
-            zone,
-            rack,
-            shelf: Number(shelf),
-            bin: Number(bin),
-            binStatus: totalAtBin > 0 ? 'OCCUPIED' : 'EMPTY',
-            ...(maxCapacity ? { maxCapacity } : {}),
-          }
+      // Chiếm/kiểm tra khóa duy nhất trên MedicineLocation (chặn tách 1 thuốc ra 2 ô MAIN khi ô cũ vẫn còn hàng)
+      const updated = await claimMainLocationSlot(this.batchModel, this.locationModel, {
+        medicineId,
+        medicineName: medicine.name,
+        unit: medicine.unit || 'Hộp',
+        location: {
+          zone,
+          rack,
+          shelf: Number(shelf),
+          bin: Number(bin),
+          slotType: 'MAIN',
         },
-        { upsert: true, new: true }
-      ).exec();
+        binStatus: totalAtBin > 0 ? 'OCCUPIED' : 'EMPTY',
+        maxCapacity,
+      });
 
       this.logger.log(`[assignMedicineLocation] Đã gán thuốc ${medicine.name} vào ${zone}/${rack}/T${shelf}/B${bin}`);
       return { success: true, location: updated };
@@ -4174,6 +4212,65 @@ export class MedicineService implements OnModuleInit {
       // 3. Thực thi chuyển vị trí các lô + đồng bộ MedicineLocation trong Transaction (hỗ trợ fallback standalone)
       const targetBatchIds = sourceBatches.map(b => b._id);
       const executeRelocate = async (session?: ClientSession) => {
+        if (sourceMedId && this.locationModel) {
+          const remainQuery = this.batchModel.countDocuments({
+            _id: { $nin: targetBatchIds },
+            branchId: 'CENTRAL_WH',
+            medicineId: sourceMedId,
+            'location.zone': fromLocation.zone,
+            'location.rack': fromLocation.rack,
+            'location.shelf': fromShelf,
+            'location.bin': fromBin,
+            stock: { $gt: 0 },
+            status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
+          });
+          if (session) remainQuery.session(session);
+          const remainingAtSource = await remainQuery.exec();
+
+          const isMovingToSameBin =
+            fromLocation.zone === toLocation.zone &&
+            fromLocation.rack === toLocation.rack &&
+            fromShelf === toShelf &&
+            fromBin === toBin;
+
+          // Nếu chuyển từ MAIN sang một ô MAIN khác mà ô MAIN nguồn vẫn còn lô tồn -> chặn tách 2 ô MAIN
+          if (!isSourceReserve && !isTargetReserve && !isMovingToSameBin && remainingAtSource > 0) {
+            throw new RpcException({
+              statusCode: 409,
+              message: 'Ô Kệ chính nguồn vẫn còn lô hàng khác. Theo chuẩn GSP, vui lòng dời toàn bộ lô ở ô nguồn khi chuyển sang ô Kệ chính mới!',
+            });
+          }
+
+          // Chiếm khóa MedicineLocation TRƯỚC khi ghi batchModel để tránh race condition trên standalone MongoDB
+          const shouldReassignMainLocation =
+            !isTargetReserve && (isSourceReserve || remainingAtSource === 0);
+
+          if (shouldReassignMainLocation) {
+            const medQ = this.medicineModel.findById(sourceMedId, { name: 1, unit: 1 });
+            if (session) medQ.session(session);
+            const medDoc = await medQ.lean().exec();
+            await claimMainLocationSlot(
+              this.batchModel,
+              this.locationModel,
+              {
+                medicineId: sourceMedId,
+                medicineName: medDoc?.name || 'Dược phẩm',
+                unit: medDoc?.unit || 'Hộp',
+                location: {
+                  zone: toLocation.zone,
+                  rack: toLocation.rack,
+                  shelf: toShelf,
+                  bin: toBin,
+                  slotType: 'MAIN',
+                },
+                binStatus: 'OCCUPIED',
+                excludeBatchIds: targetBatchIds,
+              },
+              session,
+            );
+          }
+        }
+
         const updateQuery = this.batchModel.updateMany(
           { _id: { $in: targetBatchIds } },
           {
@@ -4190,45 +4287,6 @@ export class MedicineService implements OnModuleInit {
         await updateQuery.exec();
 
         if (sourceMedId && this.locationModel) {
-          const remainQuery = this.batchModel.countDocuments({
-            branchId: 'CENTRAL_WH',
-            medicineId: sourceMedId,
-            'location.zone': fromLocation.zone,
-            'location.rack': fromLocation.rack,
-            'location.shelf': fromShelf,
-            'location.bin': fromBin,
-            stock: { $gt: 0 },
-            status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
-          });
-          if (session) remainQuery.session(session);
-          const remainingAtSource = await remainQuery.exec();
-
-          // Chỉ cập nhật MedicineLocation sang ô đích khi dời sạch ô MAIN nguồn hoặc thuốc chưa có ô MAIN còn hàng
-          const shouldReassignMainLocation =
-            !isTargetReserve && (isSourceReserve || remainingAtSource === 0);
-
-          if (shouldReassignMainLocation) {
-            const medDoc = await this.medicineModel.findById(sourceMedId, { name: 1, unit: 1 }).lean().exec();
-            const upsertLoc = this.locationModel.findOneAndUpdate(
-              { medicineId: sourceMedId },
-              {
-                $set: {
-                  medicineId: sourceMedId,
-                  medicineName: medDoc?.name || 'Dược phẩm',
-                  unit: medDoc?.unit || 'Hộp',
-                  zone: toLocation.zone,
-                  rack: toLocation.rack,
-                  shelf: toShelf,
-                  bin: toBin,
-                  binStatus: 'OCCUPIED',
-                }
-              },
-              { upsert: true, new: true }
-            );
-            if (session) upsertLoc.session(session);
-            await upsertLoc.exec();
-          }
-
           await syncBinLocationsStatus(
             this.batchModel,
             this.locationModel,

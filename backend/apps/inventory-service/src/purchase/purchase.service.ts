@@ -13,6 +13,8 @@ import { BranchInventory } from "../medicine/schemas/branch-inventory.schema";
 import { BranchStockBalance } from "../medicine/schemas/branch-stock-balance.schema";
 import { MedicineLocation } from "../medicine/schemas/medicine-location.schema";
 import {
+  claimMainLocationSlot,
+  ensureNoActiveStockAtOtherMainBin,
   findAvailableBinOrReserve,
   pickLeastLoadedReserveSlot,
   syncBinLocationsStatus,
@@ -208,6 +210,16 @@ export class PurchaseService {
         bin: Number(rawLocation.bin || 1),
         slotType: isRes ? 'RESERVE' : 'MAIN',
       };
+      // Chặn trường hợp truyền trực tiếp tọa độ MAIN mới khi thuốc vẫn còn tồn ở ô MAIN cũ
+      if (!isRes) {
+        await ensureNoActiveStockAtOtherMainBin(
+          this.batchModel,
+          this.locationModel,
+          medicineId,
+          resolved,
+          session,
+        );
+      }
     } else {
       const plannedQ = this.locationModel.findOne({ medicineId });
       if (session) plannedQ.session(session);
@@ -247,24 +259,19 @@ export class PurchaseService {
     if (session) medQ.session(session);
     const medicine = await medQ.lean().exec();
 
-    const upsertOp = this.locationModel.findOneAndUpdate(
-      { medicineId },
+    // Khóa và kiểm tra không còn tồn kho tại ô MAIN khác trước khi cập nhật MedicineLocation (ATK-01/ATK-02)
+    await claimMainLocationSlot(
+      this.batchModel,
+      this.locationModel,
       {
-        $set: {
-          medicineId,
-          medicineName: medicine?.name || 'Dược phẩm',
-          unit: medicine?.unit || 'Hộp',
-          zone: location.zone,
-          rack: location.rack,
-          shelf: Number(location.shelf),
-          bin: Number(location.bin),
-          binStatus: 'OCCUPIED',
-        },
+        medicineId,
+        medicineName: medicine?.name || 'Dược phẩm',
+        unit: medicine?.unit || 'Hộp',
+        location,
+        binStatus: 'OCCUPIED',
       },
-      { upsert: true, new: true },
+      session,
     );
-    if (session) upsertOp.session(session);
-    await upsertOp.exec();
 
     this.logger.log(
       `✅ [${contextTag}] Đồng bộ binStatus=OCCUPIED tại ${location.zone}/${location.rack}/T${location.shelf}/B${location.bin}`,
