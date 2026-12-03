@@ -22,9 +22,6 @@ import {
   WarehouseSearchResult,
 } from '../types/pharmacy.types';
 
-// Khung rỗng 6 phân khu chuẩn GSP (không chứa số liệu tồn kho/lô giả lập - Zero Mock Data)
-export const DEFAULT_GSP_ZONES: WarehouseZone[] = [];
-
 export class ApiService {
   private static currentToken: string = '';
 

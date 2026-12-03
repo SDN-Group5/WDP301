@@ -67,17 +67,19 @@ export const Hud: React.FC<HudProps> = ({
       zone: string;
       rack: string;
       shelf: number;
-      status: 'EXPIRED' | 'NEAR_EXPIRY' | 'LOW_STOCK';
+      status: 'EXPIRED' | 'QUARANTINED' | 'NEAR_EXPIRY' | 'LOW_STOCK';
       totalStock: number;
     }> = [];
 
     zones.forEach((z) => {
       z.racks?.forEach((r: any) => {
         r.shelves?.forEach((s: any) => {
-          // Đồng bộ với 2D: bao gồm cả tầng hỗn hợp có cờ cảnh báo hasExpired / hasNearExpiry / hasLowStock
-          const effectiveStatus: 'EXPIRED' | 'NEAR_EXPIRY' | 'LOW_STOCK' | null =
+          // Đồng bộ với 2D: bao gồm cả tầng hỗn hợp có cờ cảnh báo hasExpired / hasQuarantined / hasNearExpiry / hasLowStock
+          const effectiveStatus: 'EXPIRED' | 'QUARANTINED' | 'NEAR_EXPIRY' | 'LOW_STOCK' | null =
             s.status === 'EXPIRED' || s.hasExpired
               ? 'EXPIRED'
+              : s.status === 'QUARANTINED' || s.hasQuarantined
+              ? 'QUARANTINED'
               : s.status === 'NEAR_EXPIRY' || s.hasNearExpiry
               ? 'NEAR_EXPIRY'
               : s.status === 'LOW_STOCK' || s.hasLowStock
@@ -97,7 +99,7 @@ export const Hud: React.FC<HudProps> = ({
       });
     });
 
-    const rank = { EXPIRED: 3, NEAR_EXPIRY: 2, LOW_STOCK: 1 };
+    const rank = { EXPIRED: 4, QUARANTINED: 3, NEAR_EXPIRY: 2, LOW_STOCK: 1 };
     return list.sort((a, b) => rank[b.status] - rank[a.status]);
   }, [zones]);
 

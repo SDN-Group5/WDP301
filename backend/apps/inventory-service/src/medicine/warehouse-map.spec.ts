@@ -485,5 +485,111 @@ describe('Warehouse Location Helper & MedicineService Map APIs', () => {
         }),
       ).rejects.toThrow(/đã được quy hoạch cố định/);
     });
+
+    it('relocateBin chặn statusCode 409 khi chuyển từ RESERVE sang ô MAIN mới nhưng ô MAIN cũ vẫn còn hàng', async () => {
+      const med1 = new Types.ObjectId().toString();
+
+      const batchModel: any = {
+        find: jest
+          .fn()
+          // sourceBatches ở RESERVE
+          .mockReturnValueOnce(
+            createChain([
+              {
+                _id: new Types.ObjectId(),
+                medicineId: med1,
+                batchNo: 'LOT-RES-1',
+                stock: 50,
+                location: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1, slotType: 'RESERVE' },
+              },
+            ]),
+          )
+          // targetBatches ở C-C1-1-3 (trống)
+          .mockReturnValueOnce(createChain([])),
+        countDocuments: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue(1), // Ô MAIN cũ A-A1-1-1 vẫn đang còn lô tồn kho
+        }),
+      };
+
+      const locationModel: any = {
+        findOne: jest
+          .fn()
+          // plannedSourceOwner: thuốc med1 đã có ô A-A1-1-1
+          .mockReturnValueOnce(
+            createChain({
+              medicineId: med1,
+              medicineName: 'Thuốc A1',
+              zone: 'A',
+              rack: 'A1',
+              shelf: 1,
+              bin: 1,
+            }),
+          )
+          // plannedTargetOwner: ô C-C1-1-3 đang chưa quy hoạch
+          .mockReturnValueOnce(createChain(null)),
+      };
+
+      const service = new MedicineService(
+        {} as any,
+        batchModel,
+        locationModel,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      await expect(
+        service.relocateBin({
+          fromLocation: { zone: 'RESERVE', rack: 'RES1', shelf: 1, bin: 1 },
+          toLocation: { zone: 'C', rack: 'C1', shelf: 1, bin: 3 },
+        }),
+      ).rejects.toMatchObject({
+        error: expect.objectContaining({ statusCode: 409 }),
+      });
+    });
+
+    it('getShelfLayout trả về status QUARANTINED khi ô chỉ chứa lô đang bị cách ly', async () => {
+      const batchModel: any = {
+        find: jest
+          .fn()
+          .mockReturnValueOnce(
+            createChain([
+              {
+                medicineId: 'm-q',
+                stock: 90,
+                expDate: new Date('2029-01-01'),
+                status: 'QUARANTINED',
+                location: { zone: 'A', rack: 'A1', shelf: 2, bin: 3, slotType: 'MAIN' },
+              },
+            ]),
+          )
+          .mockReturnValueOnce(createChain([])),
+      };
+      const locationModel: any = {
+        find: jest.fn().mockReturnValue(createChain([])),
+      };
+      const medicineModel: any = {
+        find: jest.fn().mockReturnValue(createChain([{ _id: 'm-q', name: 'Thuốc Cách Ly', unit: 'Hộp' }])),
+      };
+
+      const service = new MedicineService(
+        medicineModel,
+        batchModel,
+        locationModel,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+
+      const layout = await service.getShelfLayout({ zone: 'A', rack: 'A1' });
+      const shelf2 = layout.find((s: any) => s.shelfNo === 2);
+      const bin3 = shelf2?.bins.find((b: any) => b.binNo === 3);
+      expect(bin3?.status).toBe('QUARANTINED');
+      expect(bin3?.hasQuarantined).toBe(true);
+    });
   });
 });

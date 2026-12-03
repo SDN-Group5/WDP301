@@ -122,10 +122,11 @@ export class PurchaseService {
       'location.shelf': Number(location.shelf),
       'location.bin': Number(location.bin),
       'location.slotType': 'MAIN',
+      status: { $nin: ['REMOVED', 'DELETED', 'DISPOSED'] },
       stock: { $gt: 0 },
     };
 
-    let findQuery = this.batchModel.find(query).sort({ expDate: 1 });
+    let findQuery = this.batchModel.find(query).sort({ expDate: 1 }).limit(500);
     if (session) {
       findQuery = findQuery.session(session);
     }

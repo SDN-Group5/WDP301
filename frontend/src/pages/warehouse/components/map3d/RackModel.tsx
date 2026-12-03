@@ -106,7 +106,8 @@ export const RackModel: React.FC<RackModelProps> = React.memo(({
     let stock = 0;
 
     const rank: Record<WarehouseStatus, number> = {
-      EXPIRED: 4,
+      EXPIRED: 5,
+      QUARANTINED: 4,
       NEAR_EXPIRY: 3,
       LOW_STOCK: 2,
       NORMAL: 1,
@@ -116,23 +117,30 @@ export const RackModel: React.FC<RackModelProps> = React.memo(({
     shelves.forEach((s) => {
       stock += s.totalStock || 0;
       const shelfStatus = (s.status || 'EMPTY') as WarehouseStatus;
-      if (rank[shelfStatus] > rank[worstShelf]) {
+      if ((rank[shelfStatus] || 0) > (rank[worstShelf] || 0)) {
         worstShelf = shelfStatus;
       }
 
       const effectiveStatus: WarehouseStatus =
         shelfStatus === 'EXPIRED' || s.hasExpired
           ? 'EXPIRED'
+          : shelfStatus === 'QUARANTINED' || s.hasQuarantined
+          ? 'QUARANTINED'
           : shelfStatus === 'NEAR_EXPIRY' || s.hasNearExpiry
           ? 'NEAR_EXPIRY'
           : shelfStatus === 'LOW_STOCK' || s.hasLowStock
           ? 'LOW_STOCK'
           : shelfStatus;
 
-      if (effectiveStatus === 'EXPIRED' || effectiveStatus === 'NEAR_EXPIRY' || effectiveStatus === 'LOW_STOCK') {
+      if (
+        effectiveStatus === 'EXPIRED' ||
+        effectiveStatus === 'QUARANTINED' ||
+        effectiveStatus === 'NEAR_EXPIRY' ||
+        effectiveStatus === 'LOW_STOCK'
+      ) {
         hasWarning = true;
       }
-      if (rank[effectiveStatus] > rank[worst]) {
+      if ((rank[effectiveStatus] || 0) > (rank[worst] || 0)) {
         worst = effectiveStatus;
       }
     });
@@ -148,6 +156,13 @@ export const RackModel: React.FC<RackModelProps> = React.memo(({
         dotHex: '#ef4444',
         textHex: '#fca5a5',
         label: isMixedExpired ? 'Có lô hết hạn' : STATUS_COLORS.EXPIRED.label,
+      };
+    }
+    if (worstStatus === 'QUARANTINED') {
+      return {
+        dotHex: '#a855f7',
+        textHex: '#d8b4fe',
+        label: worstShelfStatus === 'QUARANTINED' ? STATUS_COLORS.QUARANTINED.label : 'Có lô cách ly',
       };
     }
     if (worstStatus === 'NEAR_EXPIRY') {

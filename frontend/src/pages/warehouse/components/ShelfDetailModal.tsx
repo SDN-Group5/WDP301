@@ -718,14 +718,14 @@ export function ShelfDetailModal({ zone, rack, shelf, bin, onClose, onRefresh }:
                                   </button>
                                 )}
 
-                                {/* Nút dời ô trong shelf view: mang theo danh sách batches, mặc định dời toàn bộ ô ("ALL") */}
+                                {/* Nút dời ô trong shelf view: ở RESERVE mặc định dời lô đầu tiên của thuốc để tránh lỗi multi-SKU; ở Kệ chính mặc định dời toàn ô ("ALL") */}
                                 <button
                                   onClick={() => setRelocateState({
                                     isOpen: true,
                                     sourceBin: item.bin || 1,
                                     medicineName: item.medicineName,
                                     currentStock: item.stock,
-                                    batchId: undefined,
+                                    batchId: zone === "RESERVE" ? (item.batches?.[0]?._id || item.batches?.[0]?.id || item._id || item.id || item.batchId) : undefined,
                                     batchNo: item.representativeBatchNo || item.batchNo,
                                     batches: item.batches,
                                   })}
