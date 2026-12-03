@@ -9,6 +9,7 @@ import { ProcessedRequest } from './schemas/processed-request.schema';
 import { Medicine } from '../medicine/schemas/medicine.schema';
 import { MedicineBatch } from '../medicine/schemas/medicine-batch.schema';
 import { MedicineLocation } from '../medicine/schemas/medicine-location.schema';
+import { syncBinLocationsStatus as syncWarehouseBinLocationsStatus } from '../medicine/warehouse-location.helper';
 import { InventoryTransaction } from '../purchase/schemas/inventory-transaction.schema';
 import { PurchaseRequisition } from '../purchase/schemas/purchase-requisition.schema';
 import { StockTransfer } from '../purchase/schemas/stock-transfer.schema';
@@ -159,41 +160,7 @@ export class DispatchService {
     bins: Array<{ zone: string; rack: string; shelf: number; bin: number; slotType?: string }>,
     session?: ClientSession,
   ): Promise<void> {
-    const seen = new Set<string>();
-    for (const loc of bins) {
-      if (loc.slotType === 'RESERVE') continue;
-      const key = `${loc.zone}:${loc.rack}:${loc.shelf}:${loc.bin}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      const q = this.batchModel.find({
-        branchId: 'CENTRAL_WH',
-        'location.zone': loc.zone,
-        'location.rack': loc.rack,
-        'location.shelf': Number(loc.shelf),
-        'location.bin': Number(loc.bin),
-        'location.slotType': 'MAIN',
-        status: { $nin: ['REMOVED', 'DELETED'] },
-        stock: { $gt: 0 },
-      });
-      if (session) q.session(session);
-      const remainingBatches = await q.lean().exec();
-      const totalStock = remainingBatches.reduce((sum, b) => sum + Number(b.stock || 0), 0);
-      const nextStatus = totalStock > 0 ? 'OCCUPIED' : 'EMPTY';
-
-      await this.locationModel
-        .updateOne(
-          {
-            zone: loc.zone,
-            rack: loc.rack,
-            shelf: Number(loc.shelf),
-            bin: Number(loc.bin),
-          },
-          { $set: { binStatus: nextStatus } },
-        )
-        .session(session || null)
-        .exec();
-    }
+    await syncWarehouseBinLocationsStatus(this.batchModel, this.locationModel, bins, session);
   }
 
   /**

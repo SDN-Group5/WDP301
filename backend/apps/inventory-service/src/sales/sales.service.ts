@@ -1,4 +1,4 @@
-import { Injectable, Logger, Inject, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Inject, OnModuleInit, Optional } from '@nestjs/common';
 import { RpcException, ClientKafka } from '@nestjs/microservices';
 import { InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
@@ -6,6 +6,8 @@ import { SalesOrder } from './schemas/sales-order.schema';
 import { Prescription } from './schemas/prescription.schema';
 import { Medicine } from '../medicine/schemas/medicine.schema';
 import { MedicineBatch } from '../medicine/schemas/medicine-batch.schema';
+import { MedicineLocation } from '../medicine/schemas/medicine-location.schema';
+import { syncBinLocationsStatus } from '../medicine/warehouse-location.helper';
 import { BranchInventory } from '../medicine/schemas/branch-inventory.schema';
 import { BranchStockBalance } from '../medicine/schemas/branch-stock-balance.schema';
 import { PricingService } from '../pricing/pricing.service';
@@ -35,6 +37,7 @@ export class SalesService implements OnModuleInit {
     private readonly nationalPharmaService: NationalPharmaService,
     @InjectModel(InventoryTransaction.name) private readonly txnModel: Model<InventoryTransaction>,
     @Inject('KAFKA_CLIENT') private readonly kafkaClient: ClientKafka,
+    @Optional() @InjectModel(MedicineLocation.name) private readonly locationModel?: Model<MedicineLocation>,
   ) { }
 
   async onModuleInit() {
@@ -331,6 +334,7 @@ export class SalesService implements OnModuleInit {
 
       let remainingQty = baseDeductQty;
       const allocatedBatches = [];
+      const touchedCentralLocations: any[] = [];
 
       for (const batch of batches) {
         if (remainingQty <= 0) break;
@@ -378,6 +382,9 @@ export class SalesService implements OnModuleInit {
         ).exec();
         if (!updatedBatch) {
           throw new RpcException({ message: `Tồn kho lô ${batch.batchNo} vừa thay đổi, vui lòng thử lại` });
+        }
+        if (!isBranchInventoryUsed && (batch as any).location) {
+          touchedCentralLocations.push((batch as any).location);
         }
         remainingQty -= deductQty;
 
@@ -450,8 +457,14 @@ export class SalesService implements OnModuleInit {
           currentOpened = (boxesOpened * boxSize) - needed;
         }
       }
-      // Cập nhật tồn kho tổng của thuốc trong bảng Medicine theo số dư thực tế từ các lô ACTIVE
+      // Đồng bộ trạng thái ô khay sơ đồ kho nếu bán trực tiếp từ Kho Tổng (CENTRAL_WH)
+      if (!isBranchInventoryUsed && this.locationModel && touchedCentralLocations.length > 0) {
+        await syncBinLocationsStatus(this.batchModel, this.locationModel, touchedCentralLocations);
+      }
+
+      // Cập nhật tồn kho tổng của thuốc trong bảng Medicine theo số dư thực tế từ các lô ACTIVE tại Kho Tổng
       const activeBatchesRemaining = await this.batchModel.find({
+        branchId: 'CENTRAL_WH',
         medicineId: { $in: medIds },
         status: 'ACTIVE',
         stock: { $gt: 0 }

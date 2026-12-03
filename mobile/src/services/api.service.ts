@@ -22,30 +22,6 @@ import {
   WarehouseSearchResult,
 } from '../types/pharmacy.types';
 
-// GSP standard 6 zones fallback layout
-export const DEFAULT_GSP_ZONES: WarehouseZone[] = [
-  { zoneId: 'A', name: 'Khu A - Kháng sinh', category: 'Kháng sinh', color: '#0284c7' },
-  { zoneId: 'B', name: 'Khu B - Hạ sốt & Giảm đau', category: 'Giảm đau', color: '#f59e0b' },
-  { zoneId: 'C', name: 'Khu C - Tim mạch', category: 'Tim mạch', color: '#ef4444' },
-  { zoneId: 'D', name: 'Khu D - Tiêu hóa', category: 'Tiêu hóa', color: '#0284c7' },
-  { zoneId: 'E', name: 'Khu E - Thực phẩm chức năng', category: 'Thực phẩm chức năng', color: '#8b5cf6' },
-  { zoneId: 'F', name: 'Khu F - Vật tư y tế', category: 'Vật tư y tế', color: '#64748b' },
-].map((z) => ({
-  zoneId: z.zoneId,
-  name: z.name,
-  category: z.category,
-  color: z.color,
-  racks: [1, 2, 3, 4].map((rNum) => ({
-    rackId: `${z.zoneId}${rNum}`,
-    shelves: [1, 2, 3, 4].map((sNum) => ({
-      shelf: sNum,
-      batchCount: (rNum * 2 + sNum) % 4 + 1,
-      totalStock: (rNum * 50 + sNum * 35) + 80,
-      status: ((rNum + sNum) % 5 === 0 ? 'NEAR_EXPIRY' : 'NORMAL') as any,
-    })),
-  })),
-}));
-
 export class ApiService {
   private static currentToken: string = '';
 
@@ -1210,13 +1186,35 @@ export class ApiService {
       clearTimeout(timer);
       if (res.ok) {
         const json = await res.json();
-        return json.data || json;
+        const payload = json.data || json;
+        // Chuẩn hóa schema sơ đồ kho từ backend (zone/label/rack -> zoneId/name/rackId) cho Mobile 2D/3D
+        const rawZones = Array.isArray(payload?.zones) ? payload.zones : [];
+        const normalizedZones: WarehouseZone[] = rawZones.map((z: any) => {
+          const zId = z.zoneId || z.zone;
+          return {
+            ...z,
+            zoneId: zId,
+            name: z.name || z.label || `Khu ${zId}`,
+            category:
+              z.category ||
+              (Array.isArray(z.categories) ? z.categories.join(', ') : '') ||
+              (zId === 'RESERVE' ? 'Lưu trữ dự phòng' : ''),
+            racks: (z.racks || []).map((r: any, rIdx: number) => ({
+              ...r,
+              rackId: r.rackId || r.rack || r.id || r.code || `${zId}${rIdx + 1}`,
+            })),
+          };
+        });
+        return {
+          ...payload,
+          zones: normalizedZones,
+        };
       }
     } catch (e) {
-      // Ignored - fallback immediately
+      console.warn('[getWarehouseMap] Không thể tải sơ đồ kho:', e);
     }
 
-    return { zones: DEFAULT_GSP_ZONES };
+    return { zones: [] };
   }
 
   public static async getShelfDetail(zone: string, rack: string, shelf: number): Promise<any> {
