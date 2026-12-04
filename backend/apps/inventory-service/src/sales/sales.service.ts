@@ -1,4 +1,4 @@
-import { Injectable, Logger, Inject, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Inject, OnModuleInit, Optional } from '@nestjs/common';
 import { RpcException, ClientKafka } from '@nestjs/microservices';
 import { InjectModel } from '@nestjs/mongoose';
 import mongoose, { Model, Types } from 'mongoose';
@@ -6,6 +6,8 @@ import { SalesOrder } from './schemas/sales-order.schema';
 import { Prescription } from './schemas/prescription.schema';
 import { Medicine } from '../medicine/schemas/medicine.schema';
 import { MedicineBatch } from '../medicine/schemas/medicine-batch.schema';
+import { MedicineLocation } from '../medicine/schemas/medicine-location.schema';
+import { syncBinLocationsStatus } from '../medicine/warehouse-location.helper';
 import { BranchInventory } from '../medicine/schemas/branch-inventory.schema';
 import { BranchStockBalance } from '../medicine/schemas/branch-stock-balance.schema';
 import { PricingService } from '../pricing/pricing.service';
@@ -35,6 +37,7 @@ export class SalesService implements OnModuleInit {
     private readonly nationalPharmaService: NationalPharmaService,
     @InjectModel(InventoryTransaction.name) private readonly txnModel: Model<InventoryTransaction>,
     @Inject('KAFKA_CLIENT') private readonly kafkaClient: ClientKafka,
+    @Optional() @InjectModel(MedicineLocation.name) private readonly locationModel?: Model<MedicineLocation>,
   ) { }
 
   async onModuleInit() {
@@ -331,6 +334,7 @@ export class SalesService implements OnModuleInit {
 
       let remainingQty = baseDeductQty;
       const allocatedBatches = [];
+      const touchedCentralLocations: any[] = [];
 
       for (const batch of batches) {
         if (remainingQty <= 0) break;
@@ -378,6 +382,9 @@ export class SalesService implements OnModuleInit {
         ).exec();
         if (!updatedBatch) {
           throw new RpcException({ message: `Tồn kho lô ${batch.batchNo} vừa thay đổi, vui lòng thử lại` });
+        }
+        if (!isBranchInventoryUsed && (batch as any).location) {
+          touchedCentralLocations.push((batch as any).location);
         }
         remainingQty -= deductQty;
 
@@ -450,8 +457,14 @@ export class SalesService implements OnModuleInit {
           currentOpened = (boxesOpened * boxSize) - needed;
         }
       }
-      // Cập nhật tồn kho tổng của thuốc trong bảng Medicine theo số dư thực tế từ các lô ACTIVE
+      // Đồng bộ trạng thái ô khay sơ đồ kho nếu bán trực tiếp từ Kho Tổng (CENTRAL_WH)
+      if (!isBranchInventoryUsed && this.locationModel && touchedCentralLocations.length > 0) {
+        await syncBinLocationsStatus(this.batchModel, this.locationModel, touchedCentralLocations);
+      }
+
+      // Cập nhật tồn kho tổng của thuốc trong bảng Medicine theo số dư thực tế từ các lô ACTIVE tại Kho Tổng
       const activeBatchesRemaining = await this.batchModel.find({
+        branchId: 'CENTRAL_WH',
         medicineId: { $in: medIds },
         status: 'ACTIVE',
         stock: { $gt: 0 }
@@ -1396,6 +1409,204 @@ export class SalesService implements OnModuleInit {
         unit: m.unit || 'Hộp',
         daysInStock: Math.floor((Date.now() - new Date((m as any).createdAt).getTime()) / (1000 * 3600 * 24))
       }))
+    };
+  }
+
+  /**
+   * Tổng hợp doanh thu bán hàng tại quầy POS theo từng nhân viên trong khoảng thời gian.
+   * Phục vụ tính hoa hồng bảng lương cho user-service qua Kafka (tránh truy cập chéo DB).
+   */
+  async getStaffSalesRevenue(data: {
+    branchId: string;
+    startDate: string | Date;
+    endDate: string | Date;
+    employees: Array<{ empId: string; fullName: string; isUniqueNameInBranch?: boolean }>;
+  }): Promise<Record<string, number>> {
+    if (!data?.branchId || typeof data.branchId !== 'string' || !data.branchId.trim()) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Thiếu mã chi nhánh hợp lệ để thống kê doanh số POS nhân viên',
+      });
+    }
+
+    const start = new Date(data.startDate);
+    const end = new Date(data.endDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+      throw new RpcException({
+        statusCode: 400,
+        message: 'Khoảng thời gian thống kê doanh số POS nhân viên không hợp lệ',
+      });
+    }
+
+    if (!Array.isArray(data.employees) || data.employees.length === 0) {
+      return {};
+    }
+
+    // Gom nhóm song song theo pharmacistId và theo tên người bán đối với dữ liệu cũ thiếu pharmacistId
+    const [byPharmacistId, byLegacySoldBy] = await Promise.all([
+      this.saleModel
+        .aggregate([
+          {
+            $match: {
+              branchId: data.branchId,
+              createdAt: { $gte: start, $lte: end },
+              pharmacistId: { $exists: true, $nin: [null, ''] },
+            },
+          },
+          {
+            $group: {
+              _id: '$pharmacistId',
+              revenue: { $sum: { $ifNull: ['$totalAmount', 0] } },
+            },
+          },
+        ])
+        .exec(),
+      this.saleModel
+        .aggregate([
+          {
+            $match: {
+              branchId: data.branchId,
+              createdAt: { $gte: start, $lte: end },
+              $or: [
+                { pharmacistId: null },
+                { pharmacistId: '' },
+                { pharmacistId: { $exists: false } },
+              ],
+              soldBy: { $exists: true, $nin: [null, ''] },
+            },
+          },
+          {
+            $group: {
+              _id: '$soldBy',
+              revenue: { $sum: { $ifNull: ['$totalAmount', 0] } },
+            },
+          },
+        ])
+        .exec(),
+    ]);
+
+    const pharmacistRevenueMap = new Map<string, number>();
+    for (const row of byPharmacistId || []) {
+      pharmacistRevenueMap.set(String(row._id), Number(row.revenue || 0));
+    }
+
+    const soldByRevenueMap = new Map<string, number>();
+    for (const row of byLegacySoldBy || []) {
+      soldByRevenueMap.set(String(row._id), Number(row.revenue || 0));
+    }
+
+    const result: Record<string, number> = {};
+    for (const emp of data.employees) {
+      if (!emp?.empId) continue;
+      let total = pharmacistRevenueMap.get(String(emp.empId)) || 0;
+      if (emp.isUniqueNameInBranch && emp.fullName) {
+        total += soldByRevenueMap.get(emp.fullName) || 0;
+      }
+      result[String(emp.empId)] = total;
+    }
+
+    return result;
+  }
+
+  /**
+   * Tổng hợp dữ liệu khách hàng từ đơn bán tại quầy POS trong 12 tháng gần nhất phục vụ phân cụm RFM.
+   * Hỗ trợ phân trang để đảm bảo gói tin Kafka luôn nhỏ hơn giới hạn 1MB.
+   */
+  async aggregateSalesOrdersForRfm(data?: {
+    sinceDate?: string;
+    chronicKeywords?: string[];
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(data?.page) || 1);
+    const limit = Math.min(2000, Math.max(1, Number(data?.limit) || 1000));
+
+    let since: Date;
+    if (data?.sinceDate) {
+      since = new Date(data.sinceDate);
+      if (Number.isNaN(since.getTime())) {
+        throw new RpcException({
+          statusCode: 400,
+          message: 'Mốc thời gian sinceDate cho tổng hợp RFM POS không hợp lệ',
+        });
+      }
+    } else {
+      since = new Date();
+      since.setFullYear(since.getFullYear() - 1);
+    }
+
+    const defaultChronicKeywords = [
+      'tiểu đường', 'đái tháo đường', 'huyết áp', 'tim mạch', 'mỡ máu', 'lipid', 'gout', 'gút',
+      'hen suyễn', 'copd', 'khớp', 'viêm khớp', 'thoái hóa khớp', 'metformin', 'amlodipine',
+      'losartan', 'atorvastatin', 'glucophage', 'concor', 'lipitor', 'januvia', 'micardis',
+      'plavix', 'crestor', 'rosuvastatin', 'telmisartan', 'gliclazide', 'diamicron',
+      'coversyl', 'bisoprolol', 'allopurinol', 'febuxostat',
+    ];
+    const keywords =
+      Array.isArray(data?.chronicKeywords) && data.chronicKeywords.length > 0
+        ? data.chronicKeywords.map((k) => String(k).toLowerCase())
+        : defaultChronicKeywords;
+
+    const [aggResult] = await this.saleModel
+      .aggregate([
+        {
+          $match: {
+            patientPhone: { $exists: true, $ne: '', $nin: ['0', '0900000000', 'GUEST_RETAIL'] },
+            totalAmount: { $gt: 0 },
+            createdAt: { $gte: since },
+          },
+        },
+        {
+          $group: {
+            _id: '$patientPhone',
+            fullName: { $last: '$patientName' },
+            primaryBranchId: { $last: '$branchId' },
+            lastOrderDate: { $max: '$createdAt' },
+            totalOrders: { $sum: 1 },
+            totalSpent: { $sum: '$totalAmount' },
+            itemNames: { $push: '$items.name' },
+            orderTypes: { $push: '$type' },
+          },
+        },
+        {
+          $facet: {
+            total: [{ $count: 'count' }],
+            data: [
+              { $sort: { _id: 1 } },
+              { $skip: (page - 1) * limit },
+              { $limit: limit },
+            ],
+          },
+        },
+      ])
+      .exec();
+
+    const total = aggResult?.total?.[0]?.count || 0;
+    const rawItems = aggResult?.data || [];
+
+    // Nén thông tin thuốc thành cờ boolean để tránh vượt trần payload Kafka 1MB
+    const items = rawItems.map((row: any) => {
+      const flattenedNames = (row.itemNames || []).flat().filter(Boolean).join(' ').toLowerCase();
+      const hasPrescription = Array.isArray(row.orderTypes) && row.orderTypes.includes('PRESCRIPTION');
+      const hasChronicKeywords = keywords.some((kw) => flattenedNames.includes(kw));
+      return {
+        phone: row._id,
+        fullName: row.fullName || '',
+        primaryBranchId: row.primaryBranchId || 'BR-001',
+        lastOrderDate: row.lastOrderDate,
+        totalOrders: Number(row.totalOrders || 0),
+        totalSpent: Number(row.totalSpent || 0),
+        hasPrescription,
+        hasChronicKeywords,
+      };
+    });
+
+    return {
+      items,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
     };
   }
 }

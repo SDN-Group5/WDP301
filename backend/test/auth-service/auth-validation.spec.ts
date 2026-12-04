@@ -5,111 +5,134 @@ import mongoose from 'mongoose';
 import { LoginDto } from '../../apps/api-gateway/src/dto/login.dto';
 import { RegisterDto } from '../../apps/api-gateway/src/dto/register.dto';
 import { User, UserSchema } from '../../apps/auth-service/src/auth/user.schema';
-import {
-  validateEmail,
-  validatePhoneVN,
-  validateLoginIdentifier,
-  normalizePhoneVN,
-} from '../../../frontend/src/utils/validation';
 
 /**
  * =========================================================================
- * BỘ KIỂM THỬ VALIDATION EMAIL, SỐ ĐIỆN THOẠI & ĐĂNG NHẬP / ĐĂNG KÝ
+ * BỘ KIỂM THỬ VALIDATION AUTH DTO & MONGOOSE USER SCHEMA (BACKEND)
+ * Không phụ thuộc mã nguồn frontend/ để đảm bảo CI/Docker backend chạy độc lập.
  * Đầy đủ 3 nhóm giá trị chuẩn: [Normal Values], [Boundary Values], [Abnormal Values]
  * =========================================================================
  */
-describe('Kiểm thử Validation Email, Số điện thoại & Auth DTO', () => {
+describe('Kiểm thử Validation Auth DTO & UserSchema (Backend)', () => {
   describe('1. [Normal Values] Dữ liệu hợp lệ chuẩn', () => {
-    it('[Normal Values] TC-N01: validateEmail chấp nhận các định dạng email hợp lệ', () => {
-      expect(validateEmail('user@gmail.com').valid).toBe(true);
-      expect(validateEmail('nguyen.van-a+test@abcpharmacy.store').valid).toBe(true);
-    });
-
-    it('[Normal Values] TC-N02: validatePhoneVN chấp nhận đủ 5 đầu mạng di động VN (03, 05, 07, 08, 09)', () => {
-      for (const phone of ['0381234567', '0561234567', '0701234567', '0881234567', '0901234567']) {
-        const res = validatePhoneVN(phone);
-        expect(res.valid).toBe(true);
-        expect(res.normalized).toBe(phone);
-      }
-    });
-
-    it('[Normal Values] TC-N03: normalizePhoneVN & validatePhoneVN chuẩn hóa +84901234567 -> 0901234567', () => {
-      expect(normalizePhoneVN('+84901234567')).toBe('0901234567');
-      const res = validatePhoneVN('+84901234567');
-      expect(res.valid).toBe(true);
-      expect(res.normalized).toBe('0901234567');
-    });
-
-    it('[Normal Values] TC-N04: validateLoginIdentifier nhận diện đúng cả Email lẫn SĐT và LoginDto pass với abccamon', async () => {
-      expect(validateLoginIdentifier('admin@vinapharmacy.com').valid).toBe(true);
-      expect(validateLoginIdentifier('0901111222').valid).toBe(true);
-
+    it('[Normal Values] TC-N01: LoginDto chấp nhận email và mật khẩu hợp lệ', async () => {
       const dto = plainToInstance(LoginDto, {
-        email: 'admin@vinapharmacy.com',
-        password: 'abccamon',
+        email: 'admin@abcpharmacy.store',
+        password: 'Password123!',
       });
       const errors = await validate(dto);
       expect(errors).toHaveLength(0);
     });
+
+    it('[Normal Values] TC-N02: RegisterDto chấp nhận đủ 5 đầu mạng di động VN (03, 05, 07, 08, 09)', async () => {
+      for (const phone of ['0381234567', '0561234567', '0701234567', '0881234567', '0901234567']) {
+        const dto = plainToInstance(RegisterDto, {
+          fullName: 'Nguyễn Văn A',
+          email: 'customer@abcpharmacy.store',
+          password: 'Password123!',
+          phone,
+        });
+        const errors = await validate(dto);
+        expect(errors).toHaveLength(0);
+      }
+    });
+
+    it('[Normal Values] TC-N03: RegisterDto tự chuẩn hóa SĐT có khoảng trắng/gạch ngang và +84', async () => {
+      const dto = plainToInstance(RegisterDto, {
+        fullName: '  Trần Thị B  ',
+        email: 'tranb@abcpharmacy.store',
+        password: 'Password123!',
+        phone: '+84 901-234-567',
+      });
+      const errors = await validate(dto);
+      expect(errors).toHaveLength(0);
+      expect(dto.fullName).toBe('Trần Thị B');
+      expect(dto.phone).toBe('+84901234567');
+    });
   });
 
   describe('2. [Boundary Values] Giá trị biên', () => {
-    it('[Boundary Values] TC-B01: Email có khoảng trắng & chữ hoa tự động trim + lowercase', () => {
-      const res = validateEmail('  USER@GMAIL.COM  ');
-      expect(res.valid).toBe(true);
-      expect(res.normalized).toBe('user@gmail.com');
+    it('[Boundary Values] TC-B01: RegisterDto cho phép bỏ trống phone (undefined hoặc chuỗi rỗng "")', async () => {
+      const dtoEmpty = plainToInstance(RegisterDto, {
+        fullName: 'Khách Hàng Mới',
+        email: 'newbie@gmail.com',
+        password: 'Password123!',
+        phone: '   ',
+      });
+      const errorsEmpty = await validate(dtoEmpty);
+      expect(errorsEmpty).toHaveLength(0);
+      expect(dtoEmpty.phone).toBeUndefined();
+
+      const loginEmptyPhone = plainToInstance(LoginDto, {
+        email: 'newbie@gmail.com',
+        phone: '',
+        password: 'Password123!',
+      });
+      const errorsLogin = await validate(loginEmptyPhone);
+      expect(errorsLogin).toHaveLength(0);
+      expect(loginEmptyPhone.phone).toBeUndefined();
     });
 
-    it('[Boundary Values] TC-B02: Email dài 254 ký tự hợp lệ và 255 ký tự bị chặn', () => {
-      const domain = '@gmail.com';
-      const local254 = 'a'.repeat(254 - domain.length);
-      const local255 = 'a'.repeat(255 - domain.length);
-      expect(validateEmail(`${local254}${domain}`).valid).toBe(true);
-      expect(validateEmail(`${local255}${domain}`).valid).toBe(false);
+    it('[Boundary Values] TC-B02: Email dài 254 ký tự hợp lệ và 255 ký tự bị chặn', async () => {
+      // RFC 5321: local-part tối đa 64 ký tự, mỗi nhãn domain tối đa 63 ký tự, tổng email tối đa 254 ký tự
+      const local64 = 'a'.repeat(64);
+      const validDomain254 = `${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(63)}.com`; // 189 ký tự -> 64 + 1 + 189 = 254
+      const domain255 = `${'b'.repeat(61)}.${'c'.repeat(60)}.${'d'.repeat(63)}.com`; // 190 ký tự -> 255
+
+      const okDto = plainToInstance(RegisterDto, {
+        fullName: 'Biên Email',
+        email: `${local64}@${validDomain254}`,
+        password: 'Password123!',
+      });
+      expect(await validate(okDto)).toHaveLength(0);
+
+      const badDto = plainToInstance(RegisterDto, {
+        fullName: 'Biên Email',
+        email: `${local64}@${domain255}`,
+        password: 'Password123!',
+      });
+      expect((await validate(badDto)).length).toBeGreaterThan(0);
     });
 
-    it('[Boundary Values] TC-B03: SĐT thiếu 1 số (9 số) hoặc dư 1 số (11 số) bị chặn', () => {
-      expect(validatePhoneVN('090123456').valid).toBe(false);
-      expect(validatePhoneVN('09012345678').valid).toBe(false);
-    });
+    it('[Boundary Values] TC-B03: fullName dài 100 ký tự hợp lệ và 101 ký tự bị chặn ở cả DTO & Schema', async () => {
+      const name100 = 'A'.repeat(100);
+      const name101 = 'A'.repeat(101);
 
-    it('[Boundary Values] TC-B04: SĐT có khoảng trắng/gạch ngang (0901 234 567) tự chuẩn hóa về 10 số hợp lệ', () => {
-      const res = validatePhoneVN('0901 234 567');
-      expect(res.valid).toBe(true);
-      expect(res.normalized).toBe('0901234567');
-    });
+      const okDto = plainToInstance(RegisterDto, {
+        fullName: name100,
+        email: 'name100@gmail.com',
+        password: 'Password123!',
+      });
+      expect(await validate(okDto)).toHaveLength(0);
 
-    it('[Boundary Values] TC-B05: Login identifier rỗng hoặc chỉ chứa khoảng trắng bị chặn', () => {
-      expect(validateLoginIdentifier('').valid).toBe(false);
-      expect(validateLoginIdentifier('   ').valid).toBe(false);
+      const badDto = plainToInstance(RegisterDto, {
+        fullName: name101,
+        email: 'name101@gmail.com',
+        password: 'Password123!',
+      });
+      expect((await validate(badDto)).length).toBeGreaterThan(0);
     });
   });
 
   describe('3. [Abnormal Values] Dữ liệu sai định dạng & tấn công', () => {
-    it('[Abnormal Values] TC-A01: Email sai định dạng (thiếu @, thiếu TLD, 2 dấu chấm liên tiếp) bị chặn', () => {
-      expect(validateEmail('abcgmail.com').valid).toBe(false);
-      expect(validateEmail('user@').valid).toBe(false);
-      expect(validateEmail('@gmail.com').valid).toBe(false);
-      expect(validateEmail('user@domain').valid).toBe(false);
-      expect(validateEmail('user..name@gmail.com').valid).toBe(false);
-      expect(validateEmail('user name@gmail.com').valid).toBe(false);
+    it('[Abnormal Values] TC-A01: SĐT sai đầu số (01, 02, 12) hoặc thiếu/dư số bị chặn ở RegisterDto', async () => {
+      for (const badPhone of ['0123456789', '0281234567', '090123456', '09012345678', '09012345ab']) {
+        const dto = plainToInstance(RegisterDto, {
+          fullName: 'Test User',
+          email: 'valid@gmail.com',
+          password: 'Password123!',
+          phone: badPhone,
+        });
+        const errors = await validate(dto);
+        expect(errors.length).toBeGreaterThan(0);
+      }
     });
 
-    it('[Abnormal Values] TC-A02: SĐT sai đầu số (01, 02, 12) hoặc chứa chữ cái/ký tự đặc biệt bị chặn', () => {
-      expect(validatePhoneVN('0123456789').valid).toBe(false);
-      expect(validatePhoneVN('0281234567').valid).toBe(false);
-      expect(validatePhoneVN('09012345ab').valid).toBe(false);
-      expect(validatePhoneVN('09012345@#').valid).toBe(false);
-    });
-
-    it('[Abnormal Values] TC-A03: Payload XSS / SQLi bị chặn ở cả client helper và Backend DTO', async () => {
-      expect(validateLoginIdentifier('<script>alert(1)</script>').valid).toBe(false);
-      expect(validateLoginIdentifier("' OR 1=1 --").valid).toBe(false);
-
+    it('[Abnormal Values] TC-A02: Payload XSS / SQLi trong email và SĐT bị chặn ở Backend DTO', async () => {
       const badRegister = plainToInstance(RegisterDto, {
         fullName: 'Test User',
-        email: 'bad-email',
-        phone: '0123456789',
+        email: '<script>alert(1)</script>',
+        phone: "' OR 1=1 --",
         password: '123',
       });
       const errors = await validate(badRegister);
@@ -158,7 +181,22 @@ describe('Kiểm thử Validation Email, Số điện thoại & Auth DTO', () =>
       expect(err?.errors?.email).toBeDefined();
     });
 
-    it('[Abnormal Values] TC-DB03: UserSchema chặn email sai định dạng (2 dấu chấm, thiếu TLD) và SĐT sai đầu số VN', () => {
+    it('[Boundary Values] TC-DB03: Tài khoản cũ có SĐT định dạng cũ không bị lỗi khi save() trường khác', () => {
+      const legacyDoc = new UserModel({
+        email: 'legacy@abcpharmacy.vn',
+        passwordHash: 'hashed_pw',
+        fullName: 'Khách hàng cũ',
+      });
+      // Giả lập document đã tồn tại trong DB với SĐT máy bàn cũ
+      legacyDoc.isNew = false;
+      legacyDoc.set('phone', '0281234567', { strict: false });
+      legacyDoc.unmarkModified('phone');
+      legacyDoc.isEmailVerified = true;
+
+      expect(legacyDoc.validateSync()).toBeUndefined();
+    });
+
+    it('[Abnormal Values] TC-DB04: UserSchema chặn email sai định dạng và SĐT sai đầu số VN khi tạo mới/cập nhật', () => {
       const badEmailDoc = new UserModel({
         email: 'user..name@gmail.com',
         passwordHash: 'hashed_pw',

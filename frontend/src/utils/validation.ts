@@ -76,6 +76,35 @@ export function validatePhoneVN(raw: string, required = true): ValidationResult 
 }
 
 /**
+ * Kiểm định số liên hệ / hotline chi nhánh Việt Nam:
+ * Hỗ trợ di động 10 số (03/05/07/08/09), số máy bàn 11 số (02x...) hoặc tổng đài 1800/1900.
+ */
+export function validateBranchContactVN(raw: string, required = true): ValidationResult {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    if (!required) {
+      return { valid: true, normalized: '' };
+    }
+    return { valid: false, normalized: '', error: 'Vui lòng nhập số điện thoại liên hệ chi nhánh.' };
+  }
+  const normalized = normalizePhoneVN(trimmed);
+  if (!/^\d+$/.test(normalized)) {
+    return { valid: false, normalized, error: 'Số điện thoại liên hệ chỉ được chứa chữ số.' };
+  }
+  const isMobile = PHONE_VN_REGEX.test(normalized);
+  const isLandline = /^02\d{9}$/.test(normalized);
+  const isHotline = /^(1800|1900)\d{4,6}$/.test(normalized);
+  if (!isMobile && !isLandline && !isHotline) {
+    return {
+      valid: false,
+      normalized,
+      error: 'Số liên hệ chi nhánh không hợp lệ (hỗ trợ di động 10 số, máy bàn 02x 11 số hoặc 1800/1900).',
+    };
+  }
+  return { valid: true, normalized };
+}
+
+/**
  * Kiểm định ô nhập gộp "Email hoặc Số điện thoại" tại trang Đăng nhập.
  */
 export function validateLoginIdentifier(raw: string): ValidationResult {

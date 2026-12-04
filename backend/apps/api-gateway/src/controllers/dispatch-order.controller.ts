@@ -21,6 +21,7 @@ import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { sendKafkaMessage, subscribeToKafkaTopics } from '../common/kafka.helper';
+import { bumpWarehouseMapCacheVersion } from '../common/warehouse-map-cache.helper';
 import { JwtAuthGuard } from '../guards/jwt-auth.guard';
 import { RolesGuard } from '../guards/roles.guard';
 import { Roles } from '../decorators/roles.decorator';
@@ -90,11 +91,10 @@ export class DispatchOrderController implements OnModuleInit {
     if (!this.cacheManager) return;
     const keys = ['dispatch:orders:list:ALL'];
     if (id) keys.push(`dispatch:orders:detail:${id}`);
-    await Promise.all(
-      keys.map((k) =>
-        this.cacheManager!.del(k).catch(() => undefined),
-      ),
-    );
+    await Promise.all([
+      ...keys.map((k) => this.cacheManager!.del(k).catch(() => undefined)),
+      bumpWarehouseMapCacheVersion(this.cacheManager, true),
+    ]);
   }
 
   // =========================================================================
@@ -400,9 +400,6 @@ export class DispatchOrderController implements OnModuleInit {
       }),
     );
     await this.invalidateDispatchCaches(dispatchOrderId);
-    if (this.cacheManager) {
-      await this.cacheManager.del('medicines:warehouse-map').catch(() => undefined);
-    }
     return {
       status: 'Accepted',
       message: 'Đã tiếp nhận lệnh xác nhận xuất kho thật.',

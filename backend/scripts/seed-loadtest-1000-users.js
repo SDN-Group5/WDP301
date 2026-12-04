@@ -16,8 +16,11 @@ const { MongoClient, ObjectId } = require('mongodb');
 const bcrypt = require('bcryptjs');
 
 const MONGODB_URI = process.env.MONGODB_URI;
-if (!MONGODB_URI) {
-  console.error('❌ MONGODB_URI không tìm thấy trong backend/.env');
+const MONGODB_AUTH_URI = process.env.MONGODB_AUTH_URI || MONGODB_URI;
+const MONGODB_USER_URI = process.env.MONGODB_USER_URI || MONGODB_URI;
+
+if (!MONGODB_AUTH_URI && !MONGODB_USER_URI) {
+  console.error('❌ MONGODB_URI / MONGODB_AUTH_URI / MONGODB_USER_URI không tìm thấy trong backend/.env');
   process.exit(1);
 }
 
@@ -26,10 +29,10 @@ const TOTAL_USERS = 1000;
 const EMAIL_DOMAIN = 'abcpharmacy.store';
 
 const BRANCHES = [
-  { id: '6a2bc52d446f5ecaa1f508bd', name: 'Nhà thuốc VinaPharmacy - CN1' },
-  { id: '6a2bc52d446f5ecaa1f508be', name: 'Nhà thuốc VinaPharmacy - CN2' },
-  { id: '6a2bc52d446f5ecaa1f508bf', name: 'Nhà thuốc VinaPharmacy - CN3' },
-  { id: '6a2bc52d446f5ecaa1f508c0', name: 'Nhà thuốc VinaPharmacy - CN4' },
+  { id: '6a2bc52d446f5ecaa1f508bd', name: 'Nhà thuốc ABC Pharmacy - CN1' },
+  { id: '6a2bc52d446f5ecaa1f508be', name: 'Nhà thuốc ABC Pharmacy - CN2' },
+  { id: '6a2bc52d446f5ecaa1f508bf', name: 'Nhà thuốc ABC Pharmacy - CN3' },
+  { id: '6a2bc52d446f5ecaa1f508c0', name: 'Nhà thuốc ABC Pharmacy - CN4' },
   { id: '6a605cf9d6c224e674476e02', name: 'Nhà thuốc ABC Pharmacy Hội An' }
 ];
 
@@ -101,57 +104,29 @@ function writeExportFiles(exportData) {
   console.log(`📁 File JSON export danh sách ${TOTAL_USERS} users: ${jsonPath}`);
 }
 
-async function main() {
-  const isCleanMode = process.argv.includes('--clean');
-  const isForceMode = process.argv.includes('--force');
-  const client = new MongoClient(MONGODB_URI);
-
+async function syncUsersToUri(uri, label, { isCleanMode, isForceMode, users, exportData }) {
+  const client = new MongoClient(uri);
   try {
-    console.log('⏳ Đang kết nối tới MongoDB Atlas...');
+    console.log(`⏳ [${label}] Đang kết nối tới MongoDB...`);
     await client.connect();
     const db = client.db();
     const usersCol = db.collection('users');
-    console.log(`✅ Kết nối thành công tới Database: ${db.databaseName}\n`);
+    console.log(`✅ [${label}] Kết nối thành công tới Database: ${db.databaseName}\n`);
 
     if (isCleanMode) {
-      console.log('🧹 Đang xóa các tài khoản load test tiền tố "loadtest_user_" ...');
       const deleteResult = await usersCol.deleteMany({ email: { $regex: '^loadtest_user_' } });
-      console.log(`✅ Đã xóa ${deleteResult.deletedCount} users load test.`);
-      const currentCount = await usersCol.countDocuments();
-      console.log(`📊 Số lượng users hiện tại trong DB: ${currentCount}`);
+      console.log(`✅ [${label}] Đã xóa ${deleteResult.deletedCount} users load test.`);
       return;
     }
 
-    // Kiểm tra xem đã có đủ users loadtest chưa để tránh lỗi trùng khóa E11000
     const existing = await usersCol.countDocuments({ email: { $regex: '^loadtest_user_' } });
     if (existing >= TOTAL_USERS && !isForceMode) {
-      console.log(`ℹ️ Đã có sẵn ${existing} tài khoản load test trong DB — bỏ qua bước insert để tránh trùng lặp.`);
-      console.log('👉 Dùng "--force" nếu muốn đồng bộ/xuất lại file, hoặc "--clean" để xóa tạo lại.\n');
-
-      const csvPath = path.join(__dirname, 'loadtest-users.csv');
-      const jsonPath = path.join(__dirname, 'loadtest-users.json');
-      if (!fs.existsSync(csvPath) || !fs.existsSync(jsonPath)) {
-        const { exportData } = buildUsersData('');
-        writeExportFiles(exportData);
-      }
+      console.log(`ℹ️ [${label}] Đã có sẵn ${existing} tài khoản load test trong DB — bỏ qua insert.`);
       return;
     }
 
-    if (existing > 0) {
-      console.log(`⚠️ Đã phát hiện ${existing} tài khoản load test tồn tại từ trước — sẽ chỉ chèn bổ sung các user còn thiếu (upsert).`);
-    }
-
-    console.log(`🔑 Đang băm mật khẩu chuẩn "${DEFAULT_PASSWORD}" bằng bcrypt (1 lần)...`);
-    const passwordHash = await bcrypt.hash(DEFAULT_PASSWORD, 10);
-    console.log('✅ Băm mật khẩu hoàn tất.\n');
-
-    console.log(`📦 Đang khởi tạo danh sách ${TOTAL_USERS} tài khoản test...`);
-    const { users, exportData } = buildUsersData(passwordHash);
-
-    console.log(`🚀 Đang đồng bộ ${users.length} tài khoản vào collection "users" theo batch (an toàn chống trùng lặp)...`);
     const BATCH_SIZE = 500;
     let insertedCount = 0;
-
     for (let start = 0; start < users.length; start += BATCH_SIZE) {
       const batch = users.slice(start, start + BATCH_SIZE);
       const ops = batch.map(userDoc => ({
@@ -163,23 +138,45 @@ async function main() {
       }));
       const res = await usersCol.bulkWrite(ops, { ordered: false });
       insertedCount += res.upsertedCount;
-      console.log(`   ✔ Đã xử lý batch ${start + 1} - ${Math.min(start + BATCH_SIZE, users.length)} (thêm mới ${res.upsertedCount} users)`);
+    }
+    console.log(`🎉 [${label}] Đồng bộ hoàn tất (thêm mới ${insertedCount} users load test)!`);
+  } finally {
+    await client.close();
+  }
+}
+
+async function main() {
+  const isCleanMode = process.argv.includes('--clean');
+  const isForceMode = process.argv.includes('--force');
+
+  try {
+    let users = [];
+    let exportData = [];
+    if (!isCleanMode) {
+      console.log(`🔑 Đang băm mật khẩu chuẩn "${DEFAULT_PASSWORD}" bằng bcrypt (1 lần)...`);
+      const passwordHash = await bcrypt.hash(DEFAULT_PASSWORD, 10);
+      const built = buildUsersData(passwordHash);
+      users = built.users;
+      exportData = built.exportData;
     }
 
-    console.log(`\n🎉 ĐỒNG BỘ HOÀN TẤT (thêm mới ${insertedCount} users load test)!`);
+    // Đồng bộ cả 2 DB Auth và User (nếu tách DB riêng) để tránh lệch user khi gọi /api/users/cart
+    const targets = [{ uri: MONGODB_AUTH_URI, label: 'AUTH_DB' }];
+    if (MONGODB_USER_URI && MONGODB_USER_URI !== MONGODB_AUTH_URI) {
+      targets.push({ uri: MONGODB_USER_URI, label: 'USER_DB' });
+    }
 
-    writeExportFiles(exportData);
+    for (const target of targets) {
+      await syncUsersToUri(target.uri, target.label, { isCleanMode, isForceMode, users, exportData });
+    }
 
-    const totalCount = await usersCol.countDocuments();
-    console.log(`📊 Tổng số users hiện có trong MongoDB: ${totalCount}`);
-    console.log(`👉 Mật khẩu chung của tất cả ${TOTAL_USERS} users: ${DEFAULT_PASSWORD}`);
-    console.log('====================================================\n');
-
+    if (!isCleanMode) {
+      writeExportFiles(exportData);
+      console.log(`👉 Mật khẩu chung của tất cả ${TOTAL_USERS} users: ${DEFAULT_PASSWORD}`);
+    }
   } catch (err) {
     console.error('❌ Lỗi:', err);
     process.exitCode = 1;
-  } finally {
-    await client.close();
   }
 }
 

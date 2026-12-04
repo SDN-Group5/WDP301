@@ -1,5 +1,12 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { prescriptionService } from "../services/sales/prescription.service";
+import {
+  combineTranscript,
+  shouldFallbackToWhisper,
+  getVoiceErrorMessage,
+  parseTranscribeResponse,
+  getAudioUploadFilename,
+} from "../utils/voiceInputHelpers";
 
 interface UseVoiceInputParams {
   currentText: string;
@@ -30,10 +37,44 @@ export function useVoiceInput({
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const baseTextRef = useRef<string>("");
   const hasWebSpeechResultRef = useRef<boolean>(false);
+  const lastCombinedTextRef = useRef<string>("");
+  const isMountedRef = useRef<boolean>(true);
+  const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Hiển thị lỗi tạm thời và tự động dọn dẹp timer khi unmount
+  const showTransientError = useCallback((msg: string | null) => {
+    if (!isMountedRef.current || !msg) return;
+    setVoiceError(msg);
+    if (errorTimerRef.current) {
+      clearTimeout(errorTimerRef.current);
+    }
+    errorTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current) {
+        setVoiceError(null);
+      }
+    }, 3500);
+  }, []);
 
   // Dọn dẹp tài nguyên khi component unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      if (errorTimerRef.current) {
+        clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
+      if (mediaRecorderRef.current) {
+        // Hủy handler onstop trước khi dừng để tránh gọi API/setState sau khi unmount
+        mediaRecorderRef.current.onstop = null;
+        if (mediaRecorderRef.current.state === "recording") {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {
+            // Bỏ qua lỗi khi dừng recorder
+          }
+        }
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.abort();
@@ -50,31 +91,29 @@ export function useVoiceInput({
   // Gửi audio blob lên Backend AI Service để bóc tách giọng nói qua Groq Whisper STT
   const transcribeAudioViaBackend = async (blob: Blob) => {
     try {
-      setIsTranscribingBE(true);
+      if (isMountedRef.current) setIsTranscribingBE(true);
       const formData = new FormData();
-      formData.append("audio", blob, "voice_input.webm");
+      formData.append("audio", blob, getAudioUploadFilename(blob.type));
 
       // Gọi endpoint bóc tách âm thanh siêu tốc của server (Whisper Large V3)
       const res = await prescriptionService.transcribeAudio(formData);
-      const transcribed = res?.text || (res as any)?.transcribed_text;
-      if (transcribed && transcribed.trim()) {
-        const combined = baseTextRef.current
-          ? `${baseTextRef.current} ${transcribed.trim()}`
-          : transcribed.trim();
+      if (!isMountedRef.current) return;
+
+      const transcribed = parseTranscribeResponse(res);
+      if (transcribed) {
+        const combined = combineTranscript(baseTextRef.current, transcribed);
         onTextChange(combined);
         if (onTranscribeComplete) {
           onTranscribeComplete(combined);
         }
       } else {
-        setVoiceError("Không nhận diện được giọng nói. Vui lòng nói to và thử lại.");
-        setTimeout(() => setVoiceError(null), 3500);
+        showTransientError(getVoiceErrorMessage("audio-too-small"));
       }
     } catch (err: any) {
       console.warn("Lỗi nhận diện âm thanh qua Backend Whisper:", err);
-      setVoiceError("Không thể xử lý âm thanh từ máy chủ AI.");
-      setTimeout(() => setVoiceError(null), 3500);
+      showTransientError(getVoiceErrorMessage("network-stt-failed"));
     } finally {
-      setIsTranscribingBE(false);
+      if (isMountedRef.current) setIsTranscribingBE(false);
     }
   };
 
@@ -96,20 +135,23 @@ export function useVoiceInput({
         // Media recorder đã dừng
       }
     }
+    if (hasWebSpeechResultRef.current && lastCombinedTextRef.current && onTranscribeComplete) {
+      onTranscribeComplete(lastCombinedTextRef.current);
+    }
     setIsListening(false);
-  }, []);
+  }, [onTranscribeComplete]);
 
   // Khởi động nhận diện giọng nói Hybrid
   const startListening = async () => {
     setVoiceError(null);
     baseTextRef.current = currentText.trim();
     hasWebSpeechResultRef.current = false;
+    lastCombinedTextRef.current = "";
     audioChunksRef.current = [];
 
     // 1. Kiểm tra trình duyệt có hỗ trợ thu âm qua MediaDevices không
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setVoiceError("Trình duyệt không hỗ trợ microphone hoặc ghi âm.");
-      setTimeout(() => setVoiceError(null), 3500);
+      showTransientError(getVoiceErrorMessage("unsupported-browser"));
       return;
     }
 
@@ -120,9 +162,8 @@ export function useVoiceInput({
       mediaStreamRef.current = stream;
     } catch (permErr: any) {
       console.warn("[VoiceInput] Quyền microphone bị từ chối hoặc không có mic:", permErr);
-      setVoiceError("Vui lòng cấp quyền truy cập Microphone trong trình duyệt.");
+      showTransientError(getVoiceErrorMessage(permErr?.name || "not-allowed"));
       setIsListening(false);
-      setTimeout(() => setVoiceError(null), 3500);
       return;
     }
 
@@ -151,6 +192,7 @@ export function useVoiceInput({
       mediaRecorder.onstop = async () => {
         // Tắt micro ngay khi ghi âm xong
         stream.getTracks().forEach((track) => track.stop());
+        if (!isMountedRef.current) return;
 
         // Nếu Web Speech API không bóc tách được chữ (trường hợp dùng Brave, Firefox, hoặc lỗi mạng),
         // tự động gửi âm thanh lên Backend Groq Whisper AI để bóc tách
@@ -159,11 +201,10 @@ export function useVoiceInput({
             type: mediaRecorder.mimeType || "audio/webm",
           });
           // Nếu dung lượng âm thanh > 500 bytes (có tiếng nói), gửi lên Whisper STT
-          if (recordedBlob.size > 500) {
+          if (shouldFallbackToWhisper(hasWebSpeechResultRef.current, recordedBlob.size)) {
             await transcribeAudioViaBackend(recordedBlob);
           } else {
-            setVoiceError("Không nhận diện được giọng nói. Vui lòng nói to và thử lại.");
-            setTimeout(() => setVoiceError(null), 3500);
+            showTransientError(getVoiceErrorMessage("audio-too-small"));
           }
         }
       };
@@ -198,9 +239,8 @@ export function useVoiceInput({
 
           if (transcript.trim()) {
             hasWebSpeechResultRef.current = true;
-            const combined = baseTextRef.current
-              ? `${baseTextRef.current} ${transcript.trim()}`
-              : transcript.trim();
+            const combined = combineTranscript(baseTextRef.current, transcript);
+            lastCombinedTextRef.current = combined;
             onTextChange(combined);
           }
         };

@@ -13,7 +13,9 @@ process.on('unhandledRejection', (reason) => {
   console.warn('⚠️ [API Gateway] Unhandled Rejection:', reason);
 });
 process.on('uncaughtException', (err) => {
-  console.error('⚠️ [API Gateway] Uncaught Exception:', err);
+  // Ghi log lỗi nghiêm trọng và thoát process để Docker/Orchestrator khởi động lại container sạch sẽ
+  console.error('❌ [API Gateway] Uncaught Exception — đang thoát process để khởi động lại:', err);
+  process.exit(1);
 });
 
 function checkDiskSpace(): Promise<boolean> {

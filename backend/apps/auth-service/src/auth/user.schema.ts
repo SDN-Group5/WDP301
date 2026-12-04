@@ -73,7 +73,7 @@ export class User extends Document {
     required: [true, 'Họ và tên là bắt buộc'],
     trim: true,
     minlength: [1, 'Họ và tên không được để trống'],
-    maxlength: [50, 'Họ và tên không được vượt quá 50 ký tự'],
+    maxlength: [100, 'Họ và tên không được vượt quá 100 ký tự'],
   })
   fullName: string;
 
@@ -120,7 +120,11 @@ export class User extends Document {
     trim: true,
     set: normalizePhoneForSchema,
     validate: {
-      validator: (val?: string | null) => {
+      validator: function (this: any, val?: string | null) {
+        // Không chặn tài khoản cũ khi gọi user.save() cho các trường khác mà không sửa số điện thoại
+        if (this && typeof this.isModified === 'function' && !this.isNew && !this.isModified('phone')) {
+          return true;
+        }
         // Cho phép bỏ trống số điện thoại vì trường này không bắt buộc
         if (val === undefined || val === null || val === '') return true;
         return /^(03|05|07|08|09)\d{8}$/.test(val);

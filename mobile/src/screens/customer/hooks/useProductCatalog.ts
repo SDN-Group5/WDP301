@@ -256,7 +256,18 @@ export function useProductCatalog(options?: UseProductCatalogOptions) {
       } else {
         await ApiService.addToWishlist(med);
       }
-    } catch {}
+    } catch {
+      // Hoàn tác trạng thái yêu thích nếu gọi API thất bại
+      setWishlistIds((prev) => {
+        const rolledBack = new Set(prev);
+        if (isFav) {
+          rolledBack.add(medId);
+        } else {
+          rolledBack.delete(medId);
+        }
+        return rolledBack;
+      });
+    }
   }, [wishlistIds]);
 
   // Đặt lại toàn bộ bộ lọc về mặc định
