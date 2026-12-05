@@ -3673,30 +3673,102 @@ export class MedicineService implements OnModuleInit {
       }
 
       const medId = medicine._id.toString();
-
-      // 2. Fetch Active Batches for this medicine and branch (sorted FEFO: expDate ASC)
-      const batchFilter: any = {
-        medicineId: medId,
-        status: 'ACTIVE',
-        stock: { $gt: 0 }
-      };
-      if (branchId && branchId !== 'ALL') {
-        batchFilter.branchId = branchId;
+      const medIds: any[] = [medId];
+      if (Types.ObjectId.isValid(medId)) {
+        medIds.push(new Types.ObjectId(medId));
       }
 
-      const batches = await this.batchModel.find(batchFilter)
-        .sort({ expDate: 1 })
-        .lean()
-        .exec();
+      // 2. Truy vấn lô hàng khả dụng chuẩn xác theo Kiến trúc Phân tách Kho vật lý (đồng bộ với SalesService)
+      const today = new Date();
+      const rawBranch = String(branchId || '').trim();
+      const isAll = !rawBranch || rawBranch.toUpperCase() === 'ALL';
+      const normalizedBranch = isAll ? 'ALL' : this.normalizeBranchCode(rawBranch);
+      const isSpecificRetailBranch = !isAll && normalizedBranch !== 'CENTRAL_WH';
 
-      // 3. Compute total available stock at branch
-      const totalBranchStock = batches.reduce((sum, b) => sum + Number(b.stock || 0), 0);
-      const fefoBatch = batches.length > 0 ? batches[0] : null;
+      let batches: any[] = [];
+      let isBranchInventoryUsed = false;
 
-      // 4. Identify if a specific packaging unit was scanned
+      if (isSpecificRetailBranch) {
+        const branchQueryFilter = this.inventoryCheckBranchFilter(rawBranch);
+        const [branchInvs, balanceDoc] = await Promise.all([
+          this.branchInvModel
+            .find({
+              ...branchQueryFilter,
+              medicineId: { $in: medIds },
+              status: 'ACTIVE',
+              expDate: { $gte: today },
+              stock: { $gt: 0 },
+            })
+            .sort({ expDate: 1 })
+            .lean()
+            .exec(),
+          this.balanceModel
+            ? this.balanceModel
+                .findOne({ ...branchQueryFilter, medicineId: { $in: medIds } })
+                .lean()
+                .exec()
+            : Promise.resolve(null),
+        ]);
+
+        if (branchInvs.length > 0) {
+          batches = branchInvs;
+          isBranchInventoryUsed = true;
+        } else if (!balanceDoc || Number((balanceDoc as any).totalStock || 0) > 0) {
+          batches = await this.batchModel
+            .find({
+              ...branchQueryFilter,
+              medicineId: { $in: medIds },
+              status: 'ACTIVE',
+              expDate: { $gte: today },
+              stock: { $gt: 0 },
+            })
+            .sort({ expDate: 1 })
+            .lean()
+            .exec();
+        }
+      } else if (normalizedBranch === 'CENTRAL_WH') {
+        batches = await this.batchModel
+          .find({
+            ...this.inventoryCheckBranchFilter('CENTRAL_WH'),
+            medicineId: { $in: medIds },
+            status: 'ACTIVE',
+            expDate: { $gte: today },
+            stock: { $gt: 0 },
+          })
+          .sort({ expDate: 1 })
+          .lean()
+          .exec();
+      } else {
+        batches = await this.batchModel
+          .find({
+            medicineId: { $in: medIds },
+            status: 'ACTIVE',
+            expDate: { $gte: today },
+            stock: { $gt: 0 },
+          })
+          .sort({ expDate: 1 })
+          .lean()
+          .exec();
+      }
+
+      // 3. Trừ phần tồn kho đã giữ chỗ (reservedQty) trên Kho Tổng và lọc lô còn khả dụng thực tế
+      const availableBatches = (batches || [])
+        .map((b: any) => {
+          const available = isBranchInventoryUsed
+            ? Number(b.stock || 0)
+            : Math.max(0, Number(b.stock || 0) - Number(b.reservedQty || 0));
+          return { ...b, availableStock: available };
+        })
+        .filter((b: any) => b.availableStock > 0);
+
+      const totalBranchStock = availableBatches.reduce((sum, b) => sum + b.availableStock, 0);
+      const fefoBatch = availableBatches.length > 0 ? availableBatches[0] : null;
+
+      // 4. Khớp đúng đơn vị quy cách theo mã vạch vừa quét (hỗ trợ chuẩn hóa 12/13 chữ số UPC-A/EAN-13)
       let matchedUnit = null;
       if (Array.isArray(medicine.units)) {
-        matchedUnit = medicine.units.find((u: any) => u.barcode === cleanBarcode) || null;
+        matchedUnit =
+          medicine.units.find((u: any) => searchCodes.includes(String(u?.barcode || '').trim())) || null;
       }
 
       return {
@@ -3706,9 +3778,10 @@ export class MedicineService implements OnModuleInit {
           ...medicine,
           id: medId,
           _id: medId,
+          stock: totalBranchStock,
           totalBranchStock,
         },
-        batches,
+        batches: availableBatches,
         fefoBatch,
         totalBranchStock,
         matchedUnit,
