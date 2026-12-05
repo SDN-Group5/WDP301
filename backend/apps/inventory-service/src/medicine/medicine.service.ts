@@ -4577,24 +4577,25 @@ export class MedicineService implements OnModuleInit {
   }
 
   /**
-   * Lấy thống kê tồn kho thực tế và số lô sắp hết hạn cho danh sách chi nhánh (Batch RPC)
-   * Sử dụng 1 lệnh $group aggregation để gom nhóm theo branchId trong 1 câu truy vấn duy nhất,
-   * triệt tiêu hoàn toàn vấn đề N+1 Kafka Query.
+   * Lấy thống kê tồn kho thực tế, số lô sắp hết hạn và danh sách cảnh báo (alerts)
+   * cho danh sách chi nhánh (Batch RPC).
+   * Giới hạn tối đa 20 alerts/chi nhánh (10 sắp hết hạn + 10 sắp hết hàng) để gói tin Kafka < 1MB.
    */
   async getBatchStatsForBranches(
     branchCodes: string[]
-  ): Promise<Record<string, { totalStock: number; expiringCount: number }>> {
-    const result: Record<string, { totalStock: number; expiringCount: number }> = {};
+  ): Promise<Record<string, { totalStock: number; expiringCount: number; lowStockCount: number; alerts: any[] }>> {
+    const result: Record<string, { totalStock: number; expiringCount: number; lowStockCount: number; alerts: any[] }> = {};
     if (!branchCodes || branchCodes.length === 0) return result;
 
     for (const code of branchCodes) {
-      result[code] = { totalStock: 0, expiringCount: 0 };
+      result[code] = { totalStock: 0, expiringCount: 0, lowStockCount: 0, alerts: [] };
     }
 
     try {
       const thirtyDaysLater = new Date();
       thirtyDaysLater.setDate(thirtyDaysLater.getDate() + 30);
 
+      // 1. Thống kê tổng tồn kho và số lô sắp/đã hết hạn trong 30 ngày
       const stockAgg = await this.batchModel.aggregate([
         {
           $match: {
@@ -4618,11 +4619,124 @@ export class MedicineService implements OnModuleInit {
 
       for (const item of stockAgg) {
         if (result[item._id]) {
-          result[item._id] = {
-            totalStock: item.totalStock || 0,
-            expiringCount: item.expiringCount || 0,
-          };
+          result[item._id].totalStock = item.totalStock || 0;
+          result[item._id].expiringCount = item.expiringCount || 0;
         }
+      }
+
+      // 2. Gom tồn kho theo từng thuốc ở mỗi chi nhánh để phát hiện thuốc dưới ngưỡng safetyStock
+      const medStockAgg = await this.batchModel.aggregate([
+        {
+          $match: {
+            branchId: { $in: branchCodes },
+            status: 'ACTIVE',
+            stock: { $gt: 0 },
+          },
+        },
+        {
+          $group: {
+            _id: { branchId: '$branchId', medicineId: '$medicineId' },
+            currentStock: { $sum: '$stock' },
+          },
+        },
+      ]).exec();
+
+      // 3. Lấy danh sách các lô sắp/đã hết hạn (giới hạn 100 bản ghi để tránh tràn tải)
+      const expiringBatches = await this.batchModel
+        .find({
+          branchId: { $in: branchCodes },
+          status: 'ACTIVE',
+          stock: { $gt: 0 },
+          expDate: { $lte: thirtyDaysLater },
+        })
+        .sort({ expDate: 1 })
+        .limit(100)
+        .lean()
+        .exec();
+
+      // 4. Nạp thông tin tên thuốc và safetyStock một lần duy nhất
+      const medIdSet = new Set<string>();
+      for (const item of medStockAgg) {
+        if (item?._id?.medicineId) medIdSet.add(String(item._id.medicineId));
+      }
+      for (const b of expiringBatches) {
+        if (b?.medicineId) medIdSet.add(String(b.medicineId));
+      }
+
+      const medMap = new Map<string, { name: string; safetyStock: number }>();
+      if (medIdSet.size > 0) {
+        const validIds = Array.from(medIdSet).filter((id) => Types.ObjectId.isValid(id));
+        if (validIds.length > 0) {
+          const meds = await this.medicineModel
+            .find({ _id: { $in: validIds } })
+            .select('name safetyStock')
+            .lean()
+            .exec();
+          for (const m of meds) {
+            medMap.set(String(m._id), {
+              name: m.name || 'Sản phẩm chưa rõ tên',
+              safetyStock: typeof m.safetyStock === 'number' && m.safetyStock > 0 ? m.safetyStock : 50,
+            });
+          }
+        }
+      }
+
+      const nowLabel = new Date().toLocaleString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+      let alertSeq = 1;
+
+      // 5. Tạo cảnh báo sắp hết hàng (low_stock) cho từng chi nhánh (tối đa 10 mục/chi nhánh)
+      for (const item of medStockAgg) {
+        const bCode = item?._id?.branchId;
+        const mId = String(item?._id?.medicineId || '');
+        if (!bCode || !result[bCode]) continue;
+
+        const medInfo = medMap.get(mId);
+        const minStock = medInfo?.safetyStock ?? 50;
+        const currentStock = Number(item.currentStock) || 0;
+
+        if (currentStock < minStock) {
+          result[bCode].lowStockCount += 1;
+          const lowAlertsCount = result[bCode].alerts.filter((a) => a.type === 'low_stock').length;
+          if (lowAlertsCount < 10) {
+            result[bCode].alerts.push({
+              id: alertSeq++,
+              type: 'low_stock',
+              item: medInfo?.name || `Thuốc #${mId.slice(-6)}`,
+              current: currentStock,
+              min: minStock,
+              time: nowLabel,
+            });
+          }
+        }
+      }
+
+      // 6. Tạo cảnh báo sắp/đã hết hạn (expiring) cho từng chi nhánh (tối đa 10 mục/chi nhánh)
+      for (const batch of expiringBatches) {
+        const bCode = batch.branchId;
+        if (!bCode || !result[bCode]) continue;
+
+        const expAlertsCount = result[bCode].alerts.filter((a) => a.type === 'expiring').length;
+        if (expAlertsCount >= 10) continue;
+
+        const medInfo = medMap.get(String(batch.medicineId));
+        const medName = medInfo?.name || `Thuốc #${String(batch.medicineId).slice(-6)}`;
+        const expDateStr = batch.expDate
+          ? new Date(batch.expDate).toLocaleDateString('vi-VN')
+          : 'Không rõ';
+
+        result[bCode].alerts.push({
+          id: alertSeq++,
+          type: 'expiring',
+          item: `${medName} (Lô ${batch.batchNo})`,
+          expiryDate: expDateStr,
+          time: nowLabel,
+        });
       }
 
       return result;
