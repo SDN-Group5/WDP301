@@ -19,6 +19,7 @@ import {
   getUnitFactor,
   getUnitOptions,
   isPackageOnlyUnit,
+  resolveBaseUnitLabel,
   resolveUnitPrice,
 } from './unit-pricing';
 
@@ -250,6 +251,7 @@ export class SalesService implements OnModuleInit {
       const selectedUnit = getSelectedUnit(medicine, item.unit);
       const unitOptions = getUnitOptions(medicine);
       const baseUnit = [...unitOptions].sort((a, b) => getUnitFactor(a) - getUnitFactor(b))[0] || selectedUnit;
+      const baseUnitLabel = resolveBaseUnitLabel(medicine, baseUnit);
       const exchangeValue = getUnitFactor(selectedUnit);
 
       // Danh sách các định dạng ID hợp lệ của thuốc
@@ -261,14 +263,26 @@ export class SalesService implements OnModuleInit {
         medIds.push(new Types.ObjectId(medIdStr));
       }
 
+      const rawBranchId = String(data.branchId || '').trim();
+      const isCentralWarehouse = !rawBranchId || rawBranchId.toUpperCase() === 'CENTRAL_WH' || rawBranchId === 'KHO_TONG';
+      const branchMatchNum = rawBranchId.match(/\d+/);
+      const canonicalBranchId = isCentralWarehouse
+        ? 'CENTRAL_WH'
+        : branchMatchNum
+        ? `BR-${String(parseInt(branchMatchNum[0], 10)).padStart(3, '0')}`
+        : rawBranchId.toUpperCase();
+      const branchCandidates = Array.from(new Set([canonicalBranchId, rawBranchId].filter(Boolean)));
+      const retailBranchFilter = branchCandidates.length === 1 ? canonicalBranchId : { $in: branchCandidates };
+
       let batches: any[] = [];
       let isBranchInventoryUsed = false;
+      let branchMarkedOutOfStock = false;
 
       // KIẾN TRÚC PHÂN TÁCH KHO VẬT LÝ:
       // Nếu bán tại chi nhánh cụ thể (không phải Kho Tổng), truy vấn trực tiếp vào collection riêng `branch_inventories`
-      if (data.branchId && data.branchId !== 'CENTRAL_WH') {
+      if (!isCentralWarehouse) {
         batches = await this.branchInvModel.find({
-          branchId: data.branchId,
+          branchId: retailBranchFilter,
           medicineId: { $in: medIds },
           status: 'ACTIVE',
           expDate: { $gte: today },
@@ -277,13 +291,21 @@ export class SalesService implements OnModuleInit {
 
         if (batches.length > 0) {
           isBranchInventoryUsed = true;
+        } else if (typeof this.balanceModel?.findOne === 'function') {
+          const bal = await this.balanceModel.findOne({
+            branchId: retailBranchFilter,
+            medicineId: { $in: medIds },
+          }).lean().exec();
+          if (bal && Number(bal.totalStock || 0) <= 0) {
+            branchMarkedOutOfStock = true;
+          }
         }
       }
 
-      // Fallback: Nếu không tìm thấy trong branch_inventories hoặc là Kho Tổng (CENTRAL_WH / đơn ONLINE)
-      if (batches.length === 0) {
-        const branchCondition = (data.branchId && data.branchId !== 'CENTRAL_WH')
-          ? { branchId: data.branchId }
+      // Fallback: Chỉ lấy Kho Tổng (CENTRAL_WH) hoặc chi nhánh legacy chưa tách sang branch_inventories
+      if (batches.length === 0 && !branchMarkedOutOfStock) {
+        const branchCondition = !isCentralWarehouse
+          ? { branchId: retailBranchFilter }
           : {
             $or: [
               { branchId: 'CENTRAL_WH' },
@@ -304,7 +326,7 @@ export class SalesService implements OnModuleInit {
 
       // Nếu vẫn không có lô hàng nào hợp lệ tại chi nhánh hoặc Kho Tổng
       if (batches.length === 0) {
-        const warehouseName = (data.branchId && data.branchId !== 'CENTRAL_WH') ? `Chi nhánh ${data.branchId}` : 'Kho Tổng (CENTRAL_WH)';
+        const warehouseName = !isCentralWarehouse ? `Chi nhánh ${canonicalBranchId}` : 'Kho Tổng (CENTRAL_WH)';
         throw new RpcException({
           message: `${warehouseName} không có tồn kho khả dụng cho thuốc "${medicine.name}". Vui lòng kiểm tra lại tồn kho hoặc nhập thêm hàng.`
         });
@@ -327,8 +349,9 @@ export class SalesService implements OnModuleInit {
       const baseDeductQty = Math.max(1, requestedQuantity * exchangeValue);
 
       if (totalAvailable < baseDeductQty) {
+        const sellingUnitLabel = selectedUnit.unitName || medicine.unit || 'đơn vị';
         throw new RpcException({
-          message: `Thuốc "${medicine.name}" không đủ tồn kho khả dụng (Yêu cầu quy đổi: ${baseDeductQty} ${medicine.unit || 'đơn vị'}, Khả dụng: ${totalAvailable})`
+          message: `Thuốc "${medicine.name}" không đủ tồn kho khả dụng (Yêu cầu: ${requestedQuantity} ${sellingUnitLabel} = ${baseDeductQty} ${baseUnitLabel}, Khả dụng: ${totalAvailable} ${baseUnitLabel})`
         });
       }
 
