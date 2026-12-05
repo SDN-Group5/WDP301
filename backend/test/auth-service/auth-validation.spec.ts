@@ -37,16 +37,17 @@ describe('Kiểm thử Validation Auth DTO & UserSchema (Backend)', () => {
       }
     });
 
-    it('[Normal Values] TC-N03: RegisterDto tự chuẩn hóa SĐT có khoảng trắng/gạch ngang và +84', async () => {
+    it('[Normal Values] TC-N03: RegisterDto tự chuẩn hóa email, họ tên và SĐT có khoảng trắng/gạch ngang', async () => {
       const dto = plainToInstance(RegisterDto, {
         fullName: '  Trần Thị B  ',
-        email: 'tranb@abcpharmacy.store',
+        email: '  tranb@abcpharmacy.store  ',
         password: 'Password123!',
         phone: '+84 901-234-567',
       });
       const errors = await validate(dto);
       expect(errors).toHaveLength(0);
       expect(dto.fullName).toBe('Trần Thị B');
+      expect(dto.email).toBe('tranb@abcpharmacy.store');
       expect(dto.phone).toBe('+84901234567');
     });
   });

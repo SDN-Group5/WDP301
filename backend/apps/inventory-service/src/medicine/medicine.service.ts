@@ -2140,6 +2140,7 @@ export class MedicineService implements OnModuleInit {
       const medBatchesFilter: any = {
         medicineId: { $in: lowStockMedIds },
         stock: { $gt: 0 },
+        status: 'ACTIVE',
       };
       if (branchId && branchId !== 'all') {
         if (branchId === 'CENTRAL_WH') {

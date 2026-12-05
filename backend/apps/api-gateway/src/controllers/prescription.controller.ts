@@ -490,8 +490,14 @@ export class PrescriptionController implements OnModuleInit {
     @Req() req?: any,
   ) {
     // Kiểm tra rate-limit theo userId hoặc IP (tối đa 12 lần / 60 giây)
+    const forwardedHeader = req?.headers?.["x-forwarded-for"];
+    const forwardedIp = Array.isArray(forwardedHeader)
+      ? forwardedHeader[0]
+      : typeof forwardedHeader === "string"
+        ? forwardedHeader.split(",")[0]?.trim()
+        : undefined;
     const clientKey = String(
-      req?.user?.userId || req?.user?.sub || req?.ip || req?.headers?.["x-forwarded-for"] || "anonymous",
+      req?.user?.userId || req?.user?.sub || req?.ip || forwardedIp || "anonymous",
     );
     const now = Date.now();
     if (this.transcribeRateLimits.size > 2000) {
@@ -518,6 +524,8 @@ export class PrescriptionController implements OnModuleInit {
         HttpStatus.BAD_REQUEST,
       );
     }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30_000);
     try {
       const formData = new FormData();
       const blob = new Blob([new Uint8Array(file.buffer)], {
@@ -530,6 +538,7 @@ export class PrescriptionController implements OnModuleInit {
         method: "POST",
         headers: this.getInternalHeaders(false),
         body: formData,
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -539,10 +548,18 @@ export class PrescriptionController implements OnModuleInit {
       return await response.json();
     } catch (err: any) {
       if (err instanceof HttpException) throw err;
+      if (err?.name === "AbortError") {
+        throw new HttpException(
+          "Yêu cầu nhận diện giọng nói quá thời gian chờ, vui lòng thử lại.",
+          HttpStatus.GATEWAY_TIMEOUT,
+        );
+      }
       throw new HttpException(
         err.message || "Lỗi bóc tách âm thanh từ AI Service",
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

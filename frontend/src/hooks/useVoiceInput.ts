@@ -39,6 +39,7 @@ export function useVoiceInput({
   const hasWebSpeechResultRef = useRef<boolean>(false);
   const lastCombinedTextRef = useRef<string>("");
   const isMountedRef = useRef<boolean>(true);
+  const isStartingRef = useRef<boolean>(false);
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Hiển thị lỗi tạm thời và tự động dọn dẹp timer khi unmount
@@ -143,6 +144,8 @@ export function useVoiceInput({
 
   // Khởi động nhận diện giọng nói Hybrid
   const startListening = async () => {
+    if (isStartingRef.current) return;
+    isStartingRef.current = true;
     setVoiceError(null);
     baseTextRef.current = currentText.trim();
     hasWebSpeechResultRef.current = false;
@@ -151,6 +154,7 @@ export function useVoiceInput({
 
     // 1. Kiểm tra trình duyệt có hỗ trợ thu âm qua MediaDevices không
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      isStartingRef.current = false;
       showTransientError(getVoiceErrorMessage("unsupported-browser"));
       return;
     }
@@ -159,11 +163,17 @@ export function useVoiceInput({
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        isStartingRef.current = false;
+        return;
+      }
       mediaStreamRef.current = stream;
     } catch (permErr: any) {
       console.warn("[VoiceInput] Quyền microphone bị từ chối hoặc không có mic:", permErr);
       showTransientError(getVoiceErrorMessage(permErr?.name || "not-allowed"));
       setIsListening(false);
+      isStartingRef.current = false;
       return;
     }
 
@@ -215,9 +225,12 @@ export function useVoiceInput({
     } catch (recErr) {
       console.warn("[VoiceInput] Lỗi khởi tạo MediaRecorder:", recErr);
       stream.getTracks().forEach((t) => t.stop());
-      setVoiceError("Không thể kích hoạt thiết bị thu âm.");
+      showTransientError("Không thể kích hoạt thiết bị thu âm.");
       setIsListening(false);
+      isStartingRef.current = false;
       return;
+    } finally {
+      isStartingRef.current = false;
     }
 
     // 4. Đồng thời kích hoạt Web Speech API (nếu có) để tạo hiệu ứng chữ chạy thời gian thực trên Chrome/Edge

@@ -100,6 +100,8 @@ async function bootstrap() {
 
       // ─── Health Check Endpoints (v5) ─────────────────────────────
       const expressApp = app.getHttpAdapter().getInstance();
+      // Tin cậy 1 lớp reverse proxy (Nginx) để req.ip phản ánh đúng IP người dùng thật
+      expressApp.set('trust proxy', 1);
       const path = require('path');
       const express = require('express');
       expressApp.use(express.json({ limit: '10mb' }));

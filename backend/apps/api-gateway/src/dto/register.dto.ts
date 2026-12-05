@@ -23,6 +23,7 @@ export class RegisterDto {
   fullName: string;
 
   @ApiProperty({ example: 'nguyenvana@wdp301.com' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsEmail({}, { message: 'Email không hợp lệ' })
   @MaxLength(254, { message: 'Email không được vượt quá 254 ký tự' })
   email: string;
