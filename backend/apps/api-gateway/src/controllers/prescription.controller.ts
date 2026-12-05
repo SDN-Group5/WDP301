@@ -32,6 +32,9 @@ import { CloudinaryStorageService } from "../storage/cloudinary-storage.service"
 
 @Controller("api/prescriptions")
 export class PrescriptionController implements OnModuleInit {
+  // Giới hạn tần suất gọi endpoint transcribe (chống spam đốt quota Groq Whisper)
+  private readonly transcribeRateLimits = new Map<string, { count: number; resetAt: number }>();
+
   constructor(
     @Inject("INVENTORY_SERVICE") private readonly inventoryClient: ClientKafka,
     @Optional() @Inject(CACHE_MANAGER) private readonly cacheManager?: Cache,
@@ -476,13 +479,44 @@ export class PrescriptionController implements OnModuleInit {
 
   @Post("transcribe")
   @UseGuards(OptionalJwtAuthGuard)
-  @UseInterceptors(FileInterceptor("audio"))
+  @UseInterceptors(
+    FileInterceptor("audio", {
+      // Giới hạn dung lượng file ghi âm tối đa 10MB để bảo vệ bộ nhớ và quota AI
+      limits: { fileSize: 10 * 1024 * 1024 },
+    }),
+  )
   async quickTranscribe(
     @UploadedFile() file: Express.Multer.File,
     @Req() req?: any,
   ) {
-    // Kiểm tra chấp thuận nội quy AI trên máy chủ trước khi xử lý giọng nói
-    await this.verifyServerAiConsent(req);
+    // Kiểm tra rate-limit theo userId hoặc IP (tối đa 12 lần / 60 giây)
+    const forwardedHeader = req?.headers?.["x-forwarded-for"];
+    const forwardedIp = Array.isArray(forwardedHeader)
+      ? forwardedHeader[0]
+      : typeof forwardedHeader === "string"
+        ? forwardedHeader.split(",")[0]?.trim()
+        : undefined;
+    const clientKey = String(
+      req?.user?.userId || req?.user?.sub || req?.ip || forwardedIp || "anonymous",
+    );
+    const now = Date.now();
+    if (this.transcribeRateLimits.size > 2000) {
+      for (const [key, entry] of this.transcribeRateLimits.entries()) {
+        if (now >= entry.resetAt) this.transcribeRateLimits.delete(key);
+      }
+    }
+    const rateEntry = this.transcribeRateLimits.get(clientKey);
+    if (rateEntry && now < rateEntry.resetAt) {
+      if (rateEntry.count >= 12) {
+        throw new HttpException(
+          "Bạn thao tác nhận diện giọng nói quá nhanh, vui lòng thử lại sau ít giây.",
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+      rateEntry.count += 1;
+    } else {
+      this.transcribeRateLimits.set(clientKey, { count: 1, resetAt: now + 60_000 });
+    }
 
     if (!file) {
       throw new HttpException(
@@ -490,6 +524,8 @@ export class PrescriptionController implements OnModuleInit {
         HttpStatus.BAD_REQUEST,
       );
     }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30_000);
     try {
       const formData = new FormData();
       const blob = new Blob([new Uint8Array(file.buffer)], {
@@ -502,6 +538,7 @@ export class PrescriptionController implements OnModuleInit {
         method: "POST",
         headers: this.getInternalHeaders(false),
         body: formData,
+        signal: controller.signal,
       });
 
       if (!response.ok) {
@@ -511,10 +548,18 @@ export class PrescriptionController implements OnModuleInit {
       return await response.json();
     } catch (err: any) {
       if (err instanceof HttpException) throw err;
+      if (err?.name === "AbortError") {
+        throw new HttpException(
+          "Yêu cầu nhận diện giọng nói quá thời gian chờ, vui lòng thử lại.",
+          HttpStatus.GATEWAY_TIMEOUT,
+        );
+      }
       throw new HttpException(
         err.message || "Lỗi bóc tách âm thanh từ AI Service",
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

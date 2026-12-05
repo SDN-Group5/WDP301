@@ -906,7 +906,11 @@ export class MedicineService implements OnModuleInit {
                   batchFilter.branchId = branchCandidates.length === 1 ? canonicalBranchId : { $in: branchCandidates };
                 }
               }
-              const aiBatches = await this.batchModel.find(batchFilter).lean().exec();
+              const aiBatches = await this.batchModel
+                .find(batchFilter)
+                .select('medicineId branchId batchNo expDate stock status')
+                .lean()
+                .exec();
               const aiBatchesByMedId = MedicineMapper.groupBatchesByMedicineId(aiBatches);
 
               // Truy vấn bảng cân bằng kho và tồn kho vật lý chi nhánh cho kết quả AI Search
@@ -975,7 +979,7 @@ export class MedicineService implements OnModuleInit {
           filterQuery.$and = conditionsCopy;
 
           const [data, total] = await Promise.all([
-            this.medicineModel.find(filterQuery).select('-thong_tin_chi_tiet -cong_dung -luu_y -cach_dung').skip(skip).limit(Number(limit)).lean().exec(),
+            this.medicineModel.find(filterQuery).select('-thong_tin_chi_tiet -cong_dung -luu_y -cach_dung -description').skip(skip).limit(Number(limit)).lean().exec(),
             this.medicineModel.countDocuments(filterQuery).exec(),
           ]);
 
@@ -990,7 +994,11 @@ export class MedicineService implements OnModuleInit {
               batchFilter.branchId = branchCandidates.length === 1 ? canonicalBranchId : { $in: branchCandidates };
             }
           }
-          const allBatches = await this.batchModel.find(batchFilter).lean().exec();
+          const allBatches = await this.batchModel
+            .find(batchFilter)
+            .select('medicineId branchId batchNo expDate stock status')
+            .lean()
+            .exec();
 
           // Truy vấn bảng cân bằng kho và tồn kho vật lý chi nhánh cho Mongoose Fallback Search
           const fallbackBranchBalancesMap = new Map<string, number>();
@@ -1084,7 +1092,7 @@ export class MedicineService implements OnModuleInit {
         }
 
         const [data, total] = await Promise.all([
-          this.medicineModel.find(filterQuery).select('-thong_tin_chi_tiet -cong_dung -luu_y -cach_dung').skip(skip).limit(Number(limit)).lean().exec(),
+          this.medicineModel.find(filterQuery).select('-thong_tin_chi_tiet -cong_dung -luu_y -cach_dung -description').skip(skip).limit(Number(limit)).lean().exec(),
           this.medicineModel.countDocuments(filterQuery).exec(),
         ]);
 
@@ -1103,7 +1111,11 @@ export class MedicineService implements OnModuleInit {
         } else if (!query.branchId) {
           batchFilter.branchId = { $in: ['CENTRAL_WH', null, ''] };
         }
-        const allBatches = await this.batchModel.find(batchFilter).lean().exec();
+        const allBatches = await this.batchModel
+          .find(batchFilter)
+          .select('medicineId branchId batchNo expDate stock status')
+          .lean()
+          .exec();
 
         // =========================================================================
         // KIẾN TRÚC PHÂN TÁCH KHO VẬT LÝ (Phương án 2):
@@ -1168,6 +1180,11 @@ export class MedicineService implements OnModuleInit {
     }
   }
 
+  /**
+   * Thống kê tổng quan tồn kho theo chi nhánh hoặc toàn chuỗi.
+   * Sử dụng MongoDB Aggregation ($facet) để tính toán trực tiếp tại DB,
+   * tránh tải hàng chục nghìn lô hàng về RAM Node.js gây OOM / 504 Timeout.
+   */
   async getInventoryStats(branchId?: string) {
     try {
       const today = new Date();
@@ -1183,51 +1200,79 @@ export class MedicineService implements OnModuleInit {
         }
       }
 
-      const [medicines, batches] = await Promise.all([
+      const [medicines, batchAgg] = await Promise.all([
         this.medicineModel.find().select('price').lean().exec(),
-        this.batchModel.find(batchQuery).select('medicineId stock expDate status branchId').lean().exec()
+        this.batchModel.aggregate([
+          { $match: batchQuery },
+          {
+            $facet: {
+              // Gom nhóm tổng tồn kho đang hoạt động theo từng mã thuốc
+              activeByMed: [
+                { $match: { status: 'ACTIVE', stock: { $gt: 0 } } },
+                { $group: { _id: '$medicineId', stock: { $sum: '$stock' } } },
+              ],
+              // Đếm trực tiếp số lô hết hạn và sắp hết hạn tại DB
+              expiryStats: [
+                {
+                  $group: {
+                    _id: null,
+                    expiredCount: {
+                      $sum: { $cond: [{ $lt: ['$expDate', today] }, 1, 0] },
+                    },
+                    soonToExpireCount: {
+                      $sum: {
+                        $cond: [
+                          {
+                            $and: [
+                              { $gte: ['$expDate', today] },
+                              { $lte: ['$expDate', ninetyDaysFromNow] },
+                            ],
+                          },
+                          1,
+                          0,
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ]).exec(),
       ]);
 
       const totalMedicines = medicines.length;
+      const medPriceMap = new Map(medicines.map((m) => [m._id.toString(), m.price || 0]));
 
-      const activeBatches = batches.filter(b => b.status === 'ACTIVE' && b.stock > 0);
-      const totalStock = activeBatches.reduce((sum, b) => sum + b.stock, 0);
+      const facetResult = batchAgg?.[0] || {};
+      const activeByMed: Array<{ _id: string; stock: number }> = facetResult.activeByMed || [];
+      const expirySummary = facetResult.expiryStats?.[0] || {
+        expiredCount: 0,
+        soonToExpireCount: 0,
+      };
 
-      const medPriceMap = new Map(medicines.map(m => [m._id.toString(), m.price || 0]));
-      const totalValue = activeBatches.reduce((sum, b) => {
-        const price = medPriceMap.get(b.medicineId) || 0;
-        return sum + (price * b.stock);
-      }, 0);
-
-      const batchesByMedId = new Map<string, any[]>();
-      for (const batch of activeBatches) {
-        const list = batchesByMedId.get(batch.medicineId) || [];
-        list.push(batch);
-        batchesByMedId.set(batch.medicineId, list);
-      }
-
+      let totalStock = 0;
+      let totalValue = 0;
       let lowStockCount = 0;
-      let outOfStockCount = 0;
+      let inStockMedCount = 0;
 
-      for (const med of medicines) {
-        const medId = med._id.toString();
-        const medBatches = batchesByMedId.get(medId) || [];
-        const stock = medBatches.reduce((sum, b) => sum + b.stock, 0);
+      for (const item of activeByMed) {
+        // Bỏ qua batch mồ côi không còn tồn tại thuốc tương ứng để tránh lệch số liệu tồn kho
+        if (!medPriceMap.has(item._id)) continue;
+        const medStock = item.stock || 0;
+        if (medStock <= 0) continue;
 
-        if (stock === 0) {
-          outOfStockCount++;
-        } else if (stock <= 50) {
+        inStockMedCount++;
+        totalStock += medStock;
+        const price = medPriceMap.get(item._id) || 0;
+        totalValue += price * medStock;
+
+        if (medStock <= 50) {
           lowStockCount++;
         }
       }
 
-      const expiredCount = batches.filter(b => b.stock > 0 && new Date(b.expDate) < today).length;
-
-      const soonToExpireCount = batches.filter(b => {
-        if (b.stock <= 0) return false;
-        const exp = new Date(b.expDate);
-        return exp >= today && exp <= ninetyDaysFromNow;
-      }).length;
+      const outOfStockCount = Math.max(0, totalMedicines - inStockMedCount);
 
       return {
         totalMedicines,
@@ -1235,11 +1280,14 @@ export class MedicineService implements OnModuleInit {
         totalValue,
         lowStockCount,
         outOfStockCount,
-        expiredCount,
-        soonToExpireCount
+        expiredCount: expirySummary.expiredCount || 0,
+        soonToExpireCount: expirySummary.soonToExpireCount || 0,
       };
     } catch (error) {
-      throw new RpcException(error.message || 'Lỗi thống kê hàng tồn kho');
+      throw new RpcException({
+        message: error.message || 'Lỗi thống kê hàng tồn kho',
+        statusCode: 500,
+      });
     }
   }
 
@@ -1263,10 +1311,23 @@ export class MedicineService implements OnModuleInit {
       }
 
       // Hỗ trợ cả kho chi nhánh (branch_inventories) và kho tổng (batches)
+      // Sắp xếp theo hạn dùng tăng dần và giới hạn tối đa 500 lô để chống tràn RAM & gói tin Kafka 1MB
       const isBranchWarehouse = Boolean(branchId && branchId !== 'CENTRAL_WH' && branchId !== 'all');
       const batches = isBranchWarehouse
-        ? await this.branchInvModel.find(batchFilter).select('medicineId batchNo expDate stock status branchId').lean().exec()
-        : await this.batchModel.find(batchFilter).select('medicineId batchNo expDate stock status branchId location').lean().exec();
+        ? await this.branchInvModel
+            .find(batchFilter)
+            .select('medicineId batchNo expDate stock status branchId')
+            .sort({ expDate: 1 })
+            .limit(500)
+            .lean()
+            .exec()
+        : await this.batchModel
+            .find(batchFilter)
+            .select('medicineId batchNo expDate stock status branchId location')
+            .sort({ expDate: 1 })
+            .limit(500)
+            .lean()
+            .exec();
 
       const medIds = [...new Set(batches.map(b => b.medicineId))];
       // Truy vấn đầy đủ thông tin hình ảnh, hoạt chất, số đăng ký và quy cách dược phẩm
@@ -2024,6 +2085,11 @@ export class MedicineService implements OnModuleInit {
     }, session ? { session, upsert: true } : { upsert: true }).exec();
   }
 
+  /**
+   * Báo cáo các dược phẩm có tồn kho thấp hơn hoặc bằng ngưỡng an toàn.
+   * Dùng MongoDB Aggregation để gom tổng tồn theo medicineId và giới hạn số lượng trả về
+   * nhằm tránh tải hàng chục nghìn lô hàng về RAM gây OOM / vượt ngưỡng Kafka 1MB.
+   */
   async getLowStockReport(branchId?: string) {
     try {
       const batchFilter: any = { stock: { $gt: 0 }, status: 'ACTIVE' };
@@ -2035,23 +2101,26 @@ export class MedicineService implements OnModuleInit {
         }
       }
 
-      const batches = await this.batchModel.find(batchFilter)
-        .select('medicineId stock')
-        .lean()
-        .exec();
+      const [stockAgg, medicines] = await Promise.all([
+        this.batchModel
+          .aggregate([
+            { $match: batchFilter },
+            { $group: { _id: '$medicineId', totalStock: { $sum: '$stock' } } },
+          ])
+          .exec(),
+        this.medicineModel
+          .find()
+          .select('name category unit price image active_ingredient safetyStock reorderPoint')
+          .lean()
+          .exec(),
+      ]);
 
       const stockMap = new Map<string, number>();
-      for (const b of batches) {
-        stockMap.set(b.medicineId, (stockMap.get(b.medicineId) || 0) + b.stock);
+      for (const item of stockAgg) {
+        stockMap.set(item._id, item.totalStock || 0);
       }
 
-      const medicines = await this.medicineModel.find()
-        .select('name category unit price image active_ingredient')
-        .lean()
-        .exec();
-
-      const lowStockMedicines = [];
-      const lowStockMedIds = [];
+      const lowStockMedicines: Array<{ med: any; stock: number; minStock: number }> = [];
 
       for (const med of medicines) {
         const medId = med._id.toString();
@@ -2060,11 +2129,19 @@ export class MedicineService implements OnModuleInit {
 
         if (stock <= minStock) {
           lowStockMedicines.push({ med, stock, minStock });
-          lowStockMedIds.push(medId);
         }
       }
 
-      const medBatchesFilter: any = { medicineId: { $in: lowStockMedIds } };
+      // Ưu tiên thuốc có tồn kho thấp nhất và giới hạn tối đa 200 bản ghi để bảo vệ Kafka 1MB
+      lowStockMedicines.sort((a, b) => a.stock - b.stock);
+      const limitedLowStock = lowStockMedicines.slice(0, 200);
+      const lowStockMedIds = limitedLowStock.map((item) => item.med._id.toString());
+
+      const medBatchesFilter: any = {
+        medicineId: { $in: lowStockMedIds },
+        stock: { $gt: 0 },
+        status: 'ACTIVE',
+      };
       if (branchId && branchId !== 'all') {
         if (branchId === 'CENTRAL_WH') {
           medBatchesFilter.branchId = { $in: ['CENTRAL_WH', null, ''] };
@@ -2073,11 +2150,16 @@ export class MedicineService implements OnModuleInit {
         }
       }
 
-      // Query all batches for low stock medicines in one go to prevent N+1 query timeouts
-      const allMedBatches = await this.batchModel.find(medBatchesFilter)
-        .select('medicineId batchNo expDate stock status')
-        .lean()
-        .exec();
+      // Chỉ truy vấn các lô còn tồn kho của top 200 thuốc sắp hết hàng, giới hạn 1000 lô
+      const allMedBatches = lowStockMedIds.length > 0
+        ? await this.batchModel
+            .find(medBatchesFilter)
+            .select('medicineId batchNo expDate stock status')
+            .sort({ expDate: 1 })
+            .limit(1000)
+            .lean()
+            .exec()
+        : [];
 
       const batchesMap = new Map<string, any[]>();
       for (const b of allMedBatches) {
@@ -2086,7 +2168,7 @@ export class MedicineService implements OnModuleInit {
         batchesMap.set(b.medicineId, list);
       }
 
-      const report = lowStockMedicines.map(({ med, stock, minStock }) => {
+      const report = limitedLowStock.map(({ med, stock, minStock }) => {
         const medId = med._id.toString();
         const medBatches = batchesMap.get(medId) || [];
         return {
@@ -2100,7 +2182,7 @@ export class MedicineService implements OnModuleInit {
           unit: med.unit || 'Hộp',
           image: med.image,
           active_ingredient: med.active_ingredient || '',
-          batches: medBatches.map(b => ({
+          batches: medBatches.map((b) => ({
             batchNo: b.batchNo,
             expDate: b.expDate,
             stock: b.stock,
@@ -2111,7 +2193,10 @@ export class MedicineService implements OnModuleInit {
 
       return report;
     } catch (error) {
-      throw new RpcException(error.message || 'Lỗi lấy báo cáo thuốc sắp hết hàng');
+      throw new RpcException({
+        message: error.message || 'Lỗi lấy báo cáo thuốc sắp hết hàng',
+        statusCode: 500,
+      });
     }
   }
 
