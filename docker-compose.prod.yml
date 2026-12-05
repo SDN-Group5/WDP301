@@ -226,13 +226,13 @@ services:
     command: node dist/apps/inventory-service/main.js
     environment:
       <<: *backend-env
-      # Giữ V8 heap dưới ngưỡng container memory limit (512m) để tránh Linux OOM Killer
-      NODE_OPTIONS: "--max-old-space-size=384"
+      # Giữ V8 heap dưới ngưỡng container memory limit (1g) để tránh Linux OOM Killer
+      NODE_OPTIONS: "--max-old-space-size=768"
       CSDLDUOC_BASE_URL: ${CSDLDUOC_BASE_URL:-http://localhost:4005/v2}
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 1g
     depends_on:
       kafka:
         condition: service_healthy
