@@ -200,4 +200,101 @@ describe('Kiểm thử Tối ưu Thống kê & Báo cáo Tồn kho (MedicineServ
       await expect(service.getLowStockReport('BR-001')).rejects.toThrow(RpcException);
     });
   });
+
+  describe('4. Kiểm thử getMedicinesDropdown đồng bộ Kho Tổng & RFQ', () => {
+    it('[Normal Values] TC-08: getMedicinesDropdown("CENTRAL_WH") trả đủ stock Kho Tổng, SKU fallback, hoạt chất và giá trần GPP', async () => {
+      mockMedicineModel.find.mockReturnValueOnce(
+        createQueryChain([
+          {
+            _id: '507f1f77bcf86cd799439011',
+            name: 'Paracetamol 500mg',
+            unit: 'Hộp',
+            price: 45000,
+            declaredPrice: 40000,
+            active_ingredient: 'Paracetamol',
+            category: 'Giảm đau - Hạ sốt',
+            safetyStock: 50,
+            reorderPoint: 100,
+            registration_number: 'VD-12345-20',
+          },
+          {
+            _id: '507f1f77bcf86cd799439022',
+            name: 'Amoxicillin 500mg',
+            sku: 'AMX-500',
+            barcode: '8930001234567',
+            unit: 'Hộp',
+            price: 60000,
+            active_ingredient: 'Amoxicillin',
+          },
+        ]),
+      );
+
+      mockBatchModel.find.mockReturnValueOnce(
+        createQueryChain([
+          { medicineId: '507f1f77bcf86cd799439011', batchNo: 'B01', stock: 80, status: 'ACTIVE', branchId: 'CENTRAL_WH' },
+          { medicineId: '507f1f77bcf86cd799439011', batchNo: 'B02', stock: 40, status: 'ACTIVE', branchId: '' },
+          { medicineId: '507f1f77bcf86cd799439022', batchNo: 'B03', stock: 10, status: 'EXPIRED', branchId: 'CENTRAL_WH' },
+        ]),
+      );
+
+      const list = await service.getMedicinesDropdown('CENTRAL_WH');
+
+      expect(mockBatchModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          branchId: { $in: ['CENTRAL_WH', null, ''] },
+          stock: { $gt: 0 },
+        }),
+      );
+      expect(list).toHaveLength(2);
+      expect(list[0]).toMatchObject({
+        id: '507f1f77bcf86cd799439011',
+        sku: '439011',
+        active_ingredient: 'Paracetamol',
+        activeIngredient: 'Paracetamol',
+        ingredient: 'Paracetamol',
+        stock: 120,
+        minStock: 50,
+        reorderPoint: 100,
+        declaredPrice: 40000,
+        status: 'In Stock',
+      });
+      expect(list[1]).toMatchObject({
+        id: '507f1f77bcf86cd799439022',
+        sku: 'AMX-500',
+        barcode: '8930001234567',
+        stock: 0,
+        minStock: 50,
+        status: 'Out of Stock',
+      });
+    });
+
+    it('[Boundary Values] TC-09: Lô cũ không có status vẫn được tính tồn kho hợp lệ và danh sách rỗng trả []', async () => {
+      mockMedicineModel.find.mockReturnValueOnce(
+        createQueryChain([{ _id: '507f1f77bcf86cd799439033', name: 'Vitamin C', price: 25000 }]),
+      );
+      mockBatchModel.find.mockReturnValueOnce(
+        createQueryChain([{ medicineId: '507f1f77bcf86cd799439033', batchNo: 'LEG-01', stock: 15, branchId: 'CENTRAL_WH' }]),
+      );
+
+      const resWithLegacy = await service.getMedicinesDropdown('CENTRAL_WH');
+      expect(resWithLegacy[0].stock).toBe(15);
+      expect(resWithLegacy[0].status).toBe('In Stock');
+
+      mockMedicineModel.find.mockReturnValueOnce(createQueryChain([]));
+      mockBatchModel.find.mockReturnValueOnce(createQueryChain([]));
+      const emptyRes = await service.getMedicinesDropdown('CENTRAL_WH');
+      expect(emptyRes).toEqual([]);
+    });
+
+    it('[Abnormal Values] TC-10: Ném RpcException khi truy vấn danh mục thuốc thất bại', async () => {
+      mockMedicineModel.find.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockRejectedValue(new Error('DB connection lost')),
+      });
+      mockBatchModel.find.mockReturnValueOnce(createQueryChain([]));
+
+      await expect(service.getMedicinesDropdown('CENTRAL_WH')).rejects.toThrow(RpcException);
+    });
+  });
 });
