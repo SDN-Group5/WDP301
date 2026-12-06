@@ -21,17 +21,22 @@ import { NationalPharmaService } from '../../../apps/inventory-service/src/natio
 describe('Kiểm thử Tối ưu Thống kê & Báo cáo Tồn kho (MedicineService)', () => {
   let service: MedicineService;
 
-  const mockMedicineModel = {
+  const mockMedicineModel: any = {
     find: jest.fn(),
+    findOne: jest.fn(),
   };
 
-  const mockBatchModel = {
+  const mockBatchModel: any = {
     aggregate: jest.fn(),
     find: jest.fn(),
   };
 
-  const mockBranchInvModel = {
+  const mockBranchInvModel: any = {
     find: jest.fn(),
+  };
+
+  const mockBalanceModel: any = {
+    findOne: jest.fn(),
   };
 
   const createQueryChain = (resolvedValue: any) => ({
@@ -50,7 +55,7 @@ describe('Kiểm thử Tối ưu Thống kê & Báo cáo Tồn kho (MedicineServ
         { provide: getModelToken(MedicineBatch.name), useValue: mockBatchModel },
         { provide: getModelToken(MedicineLocation.name), useValue: {} },
         { provide: getModelToken(BranchInventory.name), useValue: mockBranchInvModel },
-        { provide: getModelToken(BranchStockBalance.name), useValue: {} },
+        { provide: getModelToken(BranchStockBalance.name), useValue: mockBalanceModel },
         { provide: getModelToken(InventoryCheck.name), useValue: {} },
         { provide: getModelToken(InventoryTransaction.name), useValue: {} },
         { provide: NationalPharmaService, useValue: { syncTransaction: jest.fn() } },
@@ -198,6 +203,183 @@ describe('Kiểm thử Tối ưu Thống kê & Báo cáo Tồn kho (MedicineServ
       mockMedicineModel.find.mockReturnValueOnce(createQueryChain([]));
 
       await expect(service.getLowStockReport('BR-001')).rejects.toThrow(RpcException);
+    });
+  });
+
+  describe('4. Kiểm thử getMedicinesDropdown đồng bộ Kho Tổng & RFQ', () => {
+    it('[Normal Values] TC-08: getMedicinesDropdown("CENTRAL_WH") trả đủ stock Kho Tổng, SKU fallback, hoạt chất và giá trần GPP', async () => {
+      mockMedicineModel.find.mockReturnValueOnce(
+        createQueryChain([
+          {
+            _id: '507f1f77bcf86cd799439011',
+            name: 'Paracetamol 500mg',
+            unit: 'Hộp',
+            price: 45000,
+            declaredPrice: 40000,
+            active_ingredient: 'Paracetamol',
+            category: 'Giảm đau - Hạ sốt',
+            safetyStock: 50,
+            reorderPoint: 100,
+            registration_number: 'VD-12345-20',
+          },
+          {
+            _id: '507f1f77bcf86cd799439022',
+            name: 'Amoxicillin 500mg',
+            sku: 'AMX-500',
+            barcode: '8930001234567',
+            unit: 'Hộp',
+            price: 60000,
+            active_ingredient: 'Amoxicillin',
+          },
+        ]),
+      );
+
+      mockBatchModel.find.mockReturnValueOnce(
+        createQueryChain([
+          { medicineId: '507f1f77bcf86cd799439011', batchNo: 'B01', stock: 80, status: 'ACTIVE', branchId: 'CENTRAL_WH' },
+          { medicineId: '507f1f77bcf86cd799439011', batchNo: 'B02', stock: 40, status: 'ACTIVE', branchId: '' },
+          { medicineId: '507f1f77bcf86cd799439022', batchNo: 'B03', stock: 10, status: 'EXPIRED', branchId: 'CENTRAL_WH' },
+        ]),
+      );
+
+      const list = await service.getMedicinesDropdown('CENTRAL_WH');
+
+      expect(mockBatchModel.find).toHaveBeenCalledWith(
+        expect.objectContaining({
+          branchId: { $in: ['CENTRAL_WH', null, ''] },
+          stock: { $gt: 0 },
+        }),
+      );
+      expect(list).toHaveLength(2);
+      expect(list[0]).toMatchObject({
+        id: '507f1f77bcf86cd799439011',
+        sku: '439011',
+        active_ingredient: 'Paracetamol',
+        activeIngredient: 'Paracetamol',
+        ingredient: 'Paracetamol',
+        stock: 120,
+        minStock: 50,
+        reorderPoint: 100,
+        declaredPrice: 40000,
+        status: 'In Stock',
+      });
+      expect(list[1]).toMatchObject({
+        id: '507f1f77bcf86cd799439022',
+        sku: 'AMX-500',
+        barcode: '8930001234567',
+        stock: 0,
+        minStock: 50,
+        status: 'Out of Stock',
+      });
+    });
+
+    it('[Boundary Values] TC-09: Lô cũ không có status vẫn được tính tồn kho hợp lệ và danh sách rỗng trả []', async () => {
+      mockMedicineModel.find.mockReturnValueOnce(
+        createQueryChain([{ _id: '507f1f77bcf86cd799439033', name: 'Vitamin C', price: 25000 }]),
+      );
+      mockBatchModel.find.mockReturnValueOnce(
+        createQueryChain([{ medicineId: '507f1f77bcf86cd799439033', batchNo: 'LEG-01', stock: 15, branchId: 'CENTRAL_WH' }]),
+      );
+
+      const resWithLegacy = await service.getMedicinesDropdown('CENTRAL_WH');
+      expect(resWithLegacy[0].stock).toBe(15);
+      expect(resWithLegacy[0].status).toBe('In Stock');
+
+      mockMedicineModel.find.mockReturnValueOnce(createQueryChain([]));
+      mockBatchModel.find.mockReturnValueOnce(createQueryChain([]));
+      const emptyRes = await service.getMedicinesDropdown('CENTRAL_WH');
+      expect(emptyRes).toEqual([]);
+    });
+
+    it('[Abnormal Values] TC-10: Ném RpcException khi truy vấn danh mục thuốc thất bại', async () => {
+      mockMedicineModel.find.mockReturnValueOnce({
+        select: jest.fn().mockReturnThis(),
+        lean: jest.fn().mockReturnThis(),
+        exec: jest.fn().mockRejectedValue(new Error('DB connection lost')),
+      });
+      mockBatchModel.find.mockReturnValueOnce(createQueryChain([]));
+
+      await expect(service.getMedicinesDropdown('CENTRAL_WH')).rejects.toThrow(RpcException);
+    });
+  });
+
+  describe('5. Kiểm thử getByBarcode đồng bộ kho chi nhánh & FEFO với SalesService', () => {
+    it('[Normal Values] TC-11: Quét mã tại BR-001 ưu tiên branch_inventories, gán đúng stock chi nhánh và khớp đơn vị UPC-A/EAN-13', async () => {
+      const futureExp = new Date(Date.now() + 86400000 * 90);
+      mockMedicineModel.findOne.mockReturnValueOnce({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({
+            _id: '6a21a9a84f7acd1b57259761',
+            name: 'Cao dán Salonpas',
+            stock: 11562, // Tồn toàn chuỗi không được rò rỉ về POS
+            units: [
+              { unitName: 'Hộp 15 Gói (30 Miếng)', exchangeValue: 30, barcode: '0499100185800' },
+            ],
+          }),
+        }),
+      });
+      mockBranchInvModel.find.mockReturnValueOnce(
+        createQueryChain([
+          { batchNo: 'LOT-REAL-01', stock: 20, status: 'ACTIVE', expDate: futureExp, branchId: 'BR-001' },
+        ]),
+      );
+      mockBalanceModel.findOne.mockReturnValueOnce({
+        lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ totalStock: 20 }) }),
+      });
+
+      const res = await service.getByBarcode('499100185800', 'BR-001');
+
+      expect(res.found).toBe(true);
+      expect(res.totalBranchStock).toBe(20);
+      expect(res.medicine.stock).toBe(20);
+      expect(res.fefoBatch?.batchNo).toBe('LOT-REAL-01');
+      expect(res.matchedUnit?.unitName).toBe('Hộp 15 Gói (30 Miếng)');
+      expect(mockBatchModel.find).not.toHaveBeenCalled();
+    });
+
+    it('[Boundary Values] TC-12: Chi nhánh hết hàng (totalStock=0) không rò rỉ lô legacy và CENTRAL_WH trừ đúng reservedQty', async () => {
+      // Trường hợp 1: BR-001 hết hàng theo branch_stock_balances
+      mockMedicineModel.findOne.mockReturnValueOnce({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({ _id: '6a21a9a84f7acd1b57259761', name: 'Thuốc Test', stock: 500 }),
+        }),
+      });
+      mockBranchInvModel.find.mockReturnValueOnce(createQueryChain([]));
+      mockBalanceModel.findOne.mockReturnValueOnce({
+        lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue({ totalStock: 0 }) }),
+      });
+
+      const emptyRes = await service.getByBarcode('8935001701125', 'BR-001');
+      expect(emptyRes.totalBranchStock).toBe(0);
+      expect(emptyRes.fefoBatch).toBeNull();
+      expect(mockBatchModel.find).not.toHaveBeenCalled();
+
+      // Trường hợp 2: Kho Tổng CENTRAL_WH trừ phần reservedQty
+      const futureExp = new Date(Date.now() + 86400000 * 60);
+      mockMedicineModel.findOne.mockReturnValueOnce({
+        lean: jest.fn().mockReturnValue({
+          exec: jest.fn().mockResolvedValue({ _id: '6a21a9a84f7acd1b57259761', name: 'Thuốc Kho Tổng', stock: 100 }),
+        }),
+      });
+      mockBatchModel.find.mockReturnValueOnce(
+        createQueryChain([
+          { batchNo: 'WH-01', stock: 50, reservedQty: 30, status: 'ACTIVE', expDate: futureExp, branchId: 'CENTRAL_WH' },
+        ]),
+      );
+
+      const whRes = await service.getByBarcode('8935001701125', 'CENTRAL_WH');
+      expect(whRes.totalBranchStock).toBe(20);
+      expect(whRes.medicine.stock).toBe(20);
+    });
+
+    it('[Abnormal Values] TC-13: Mã vạch rỗng ném RpcException và mã không tồn tại trả về found=false', async () => {
+      await expect(service.getByBarcode('   ', 'BR-001')).rejects.toThrow(RpcException);
+
+      mockMedicineModel.findOne.mockReturnValueOnce({
+        lean: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
+      });
+      const notFound = await service.getByBarcode('9999999999999', 'BR-001');
+      expect(notFound.found).toBe(false);
     });
   });
 });

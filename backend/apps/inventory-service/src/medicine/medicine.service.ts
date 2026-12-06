@@ -2200,61 +2200,143 @@ export class MedicineService implements OnModuleInit {
     }
   }
 
+  /**
+   * Lấy danh sách thuốc rút gọn kèm tồn kho, SKU, hoạt chất và giá trần đồng bộ với Kho Tổng / Chi nhánh.
+   */
   async getMedicinesDropdown(branchId?: string) {
     try {
-      const batchFilter: any = { stock: { $gt: 0 }, status: 'ACTIVE' };
-      if (branchId && branchId !== 'all') {
-        if (branchId === 'CENTRAL_WH') {
+      const targetBranch = branchId || 'all';
+      const batchFilter: any = {
+        stock: { $gt: 0 },
+        $or: [
+          { status: 'ACTIVE' },
+          { status: { $exists: false } },
+          { status: null },
+          { status: '' },
+        ],
+      };
+
+      if (targetBranch !== 'all') {
+        if (targetBranch === 'CENTRAL_WH') {
           batchFilter.branchId = { $in: ['CENTRAL_WH', null, ''] };
         } else {
-          batchFilter.branchId = branchId;
+          const canonicalBranchId = this.normalizeBranchCode(targetBranch);
+          const branchCandidates = Array.from(new Set([canonicalBranchId, targetBranch].filter(Boolean)));
+          batchFilter.branchId = branchCandidates.length === 1 ? canonicalBranchId : { $in: branchCandidates };
         }
       }
 
-      // Truy vấn danh mục thuốc kèm hình ảnh và thông tin chi tiết phục vụ hiển thị thẻ thuốc
-      const [medicines, batches] = await Promise.all([
+      const isSpecificBranch = Boolean(targetBranch && targetBranch !== 'CENTRAL_WH' && targetBranch !== 'all');
+      const branchQueryFilter = isSpecificBranch ? this.inventoryCheckBranchFilter(targetBranch) : null;
+
+      // Truy vấn song song danh mục thuốc, lô hàng còn tồn và số dư kho chi nhánh (nếu lọc chi nhánh lẻ)
+      const [medicines, batches, balances, branchInvs] = await Promise.all([
         this.medicineModel
           .find()
-          .select('name unit price supplierId registration_number image images thong_tin_chi_tiet category drug_classification barcode country brand targetGroup packaging')
+          .select(
+            'name unit units price sku barcode active_ingredient registration_number national_drug_code national_drug_id supplierId image images thong_tin_chi_tiet category drug_classification country brand targetGroup packaging safetyStock reorderPoint declaredPrice declared_price gppCeilingPrice',
+          )
           .lean()
           .exec(),
-        this.batchModel.find(batchFilter).select('medicineId batchNo stock').lean().exec()
+        this.batchModel.find(batchFilter).select('medicineId batchNo stock status branchId expDate').lean().exec(),
+        isSpecificBranch && this.balanceModel && branchQueryFilter
+          ? this.balanceModel.find(branchQueryFilter).select('medicineId totalStock').lean().exec()
+          : Promise.resolve([]),
+        isSpecificBranch && this.branchInvModel && branchQueryFilter
+          ? this.branchInvModel
+              .find({ ...branchQueryFilter, status: 'ACTIVE', stock: { $gt: 0 } })
+              .select('medicineId batchNo stock expDate status')
+              .lean()
+              .exec()
+          : Promise.resolve([]),
       ]);
 
-      const batchesByMedId = new Map<string, any[]>();
-      for (const batch of batches) {
-        const list = batchesByMedId.get(batch.medicineId) || [];
-        list.push({
-          batchNo: batch.batchNo,
-          stock: batch.stock
-        });
-        batchesByMedId.set(batch.medicineId, list);
+      const batchesByMedId = MedicineMapper.groupBatchesByMedicineId(batches || []);
+
+      const balanceMap = new Map<string, number>();
+      for (const bal of balances || []) {
+        if (bal?.medicineId) {
+          balanceMap.set(String(bal.medicineId), Number(bal.totalStock || 0));
+        }
       }
 
-      return medicines.map(med => {
+      const branchInvMap = new Map<string, any[]>();
+      for (const binv of branchInvs || []) {
+        if (!binv?.medicineId) continue;
+        const key = String(binv.medicineId);
+        const list = branchInvMap.get(key) || [];
+        list.push(binv);
+        branchInvMap.set(key, list);
+      }
+
+      return medicines.map((med) => {
         const medId = med._id.toString();
         const details = (med as any).thong_tin_chi_tiet || {};
-        const img = (med as any).image || ((med as any).images && (med as any).images.length > 0 ? (med as any).images[0] : '');
+        const img =
+          (med as any).image ||
+          ((med as any).images && (med as any).images.length > 0 ? (med as any).images[0] : '');
         const packSpec = details['Quy cách'] || details['Quy cách đóng gói'] || '';
         const country = (med as any).country || details['Nước sản xuất'] || details['Xuất xứ'] || '';
         const brand = (med as any).brand || details['Nhà sản xuất'] || details['Thương hiệu'] || '';
         const targetGroup = (med as any).targetGroup || details['Đối tượng sử dụng'] || '';
+
+        const medBatches = batchesByMedId.get(medId) || [];
+        const activeBatches = MedicineMapper.filterActiveBatches(medBatches);
+        const specificBranchInvs = branchInvMap.get(medId) || [];
+        const { totalStock } = MedicineMapper.computeStockAndExpiry(med, activeBatches, {
+          branchId: targetBranch,
+          specificBranchInvs,
+          balanceStock: balanceMap.get(medId),
+          allBatches: medBatches,
+        });
+
+        const sku = (med as any).sku || (medId ? medId.slice(-6).toUpperCase() : '');
+        const barcode =
+          (med as any).barcode ||
+          ((med as any).units && (med as any).units[0]?.barcode) ||
+          '';
+        const activeIngredient =
+          (med as any).active_ingredient || details['Hoạt chất'] || details['Thành phần'] || '';
+        const safetyStock = Number((med as any).safetyStock ?? 50);
+        const reorderPoint = Number((med as any).reorderPoint ?? safetyStock);
+        const registrationNumber = (med as any).registration_number || details['Số đăng ký'] || '';
+        const nationalDrugCode = (med as any).national_drug_code || registrationNumber || '';
+        const declaredRaw =
+          (med as any).declaredPrice || (med as any).declared_price || (med as any).gppCeilingPrice;
+        const declaredPrice = declaredRaw && Number(declaredRaw) > 0 ? Number(declaredRaw) : undefined;
+
         return {
           _id: medId,
           id: medId,
           name: med.name,
-          registrationNumber: (med as any).registration_number || details['Số đăng ký'] || '',
+          sku,
+          barcode,
+          active_ingredient: activeIngredient,
+          activeIngredient,
+          ingredient: activeIngredient,
+          registrationNumber,
+          registration_number: registrationNumber,
+          national_drug_code: nationalDrugCode,
           unit: med.unit || 'Hộp',
           price: med.price || 0,
+          declaredPrice,
+          stock: totalStock,
+          minStock: safetyStock,
+          safetyStock,
+          reorderPoint,
+          status: totalStock > 0 ? 'In Stock' : 'Out of Stock',
           supplierId: med.supplierId || '',
           image: img,
-          thong_tin_chi_tiet: (packSpec || country) ? { 'Quy cách': packSpec, 'Nước sản xuất': country } : undefined,
+          thong_tin_chi_tiet: packSpec || country ? { 'Quy cách': packSpec, 'Nước sản xuất': country } : undefined,
           category: (med as any).category || details['Danh mục'] || '',
           drug_classification: (med as any).drug_classification || '',
           country,
           brand,
           targetGroup,
-          batches: batchesByMedId.get(medId) || []
+          batches: medBatches.map((b: any) => ({
+            batchNo: b.batchNo,
+            stock: b.stock,
+          })),
         };
       });
     } catch (error) {
@@ -3591,30 +3673,102 @@ export class MedicineService implements OnModuleInit {
       }
 
       const medId = medicine._id.toString();
-
-      // 2. Fetch Active Batches for this medicine and branch (sorted FEFO: expDate ASC)
-      const batchFilter: any = {
-        medicineId: medId,
-        status: 'ACTIVE',
-        stock: { $gt: 0 }
-      };
-      if (branchId && branchId !== 'ALL') {
-        batchFilter.branchId = branchId;
+      const medIds: any[] = [medId];
+      if (Types.ObjectId.isValid(medId)) {
+        medIds.push(new Types.ObjectId(medId));
       }
 
-      const batches = await this.batchModel.find(batchFilter)
-        .sort({ expDate: 1 })
-        .lean()
-        .exec();
+      // 2. Truy vấn lô hàng khả dụng chuẩn xác theo Kiến trúc Phân tách Kho vật lý (đồng bộ với SalesService)
+      const today = new Date();
+      const rawBranch = String(branchId || '').trim();
+      const isAll = !rawBranch || rawBranch.toUpperCase() === 'ALL';
+      const normalizedBranch = isAll ? 'ALL' : this.normalizeBranchCode(rawBranch);
+      const isSpecificRetailBranch = !isAll && normalizedBranch !== 'CENTRAL_WH';
 
-      // 3. Compute total available stock at branch
-      const totalBranchStock = batches.reduce((sum, b) => sum + Number(b.stock || 0), 0);
-      const fefoBatch = batches.length > 0 ? batches[0] : null;
+      let batches: any[] = [];
+      let isBranchInventoryUsed = false;
 
-      // 4. Identify if a specific packaging unit was scanned
+      if (isSpecificRetailBranch) {
+        const branchQueryFilter = this.inventoryCheckBranchFilter(rawBranch);
+        const [branchInvs, balanceDoc] = await Promise.all([
+          this.branchInvModel
+            .find({
+              ...branchQueryFilter,
+              medicineId: { $in: medIds },
+              status: 'ACTIVE',
+              expDate: { $gte: today },
+              stock: { $gt: 0 },
+            })
+            .sort({ expDate: 1 })
+            .lean()
+            .exec(),
+          this.balanceModel
+            ? this.balanceModel
+                .findOne({ ...branchQueryFilter, medicineId: { $in: medIds } })
+                .lean()
+                .exec()
+            : Promise.resolve(null),
+        ]);
+
+        if (branchInvs.length > 0) {
+          batches = branchInvs;
+          isBranchInventoryUsed = true;
+        } else if (!balanceDoc || Number((balanceDoc as any).totalStock || 0) > 0) {
+          batches = await this.batchModel
+            .find({
+              ...branchQueryFilter,
+              medicineId: { $in: medIds },
+              status: 'ACTIVE',
+              expDate: { $gte: today },
+              stock: { $gt: 0 },
+            })
+            .sort({ expDate: 1 })
+            .lean()
+            .exec();
+        }
+      } else if (normalizedBranch === 'CENTRAL_WH') {
+        batches = await this.batchModel
+          .find({
+            ...this.inventoryCheckBranchFilter('CENTRAL_WH'),
+            medicineId: { $in: medIds },
+            status: 'ACTIVE',
+            expDate: { $gte: today },
+            stock: { $gt: 0 },
+          })
+          .sort({ expDate: 1 })
+          .lean()
+          .exec();
+      } else {
+        batches = await this.batchModel
+          .find({
+            medicineId: { $in: medIds },
+            status: 'ACTIVE',
+            expDate: { $gte: today },
+            stock: { $gt: 0 },
+          })
+          .sort({ expDate: 1 })
+          .lean()
+          .exec();
+      }
+
+      // 3. Trừ phần tồn kho đã giữ chỗ (reservedQty) trên Kho Tổng và lọc lô còn khả dụng thực tế
+      const availableBatches = (batches || [])
+        .map((b: any) => {
+          const available = isBranchInventoryUsed
+            ? Number(b.stock || 0)
+            : Math.max(0, Number(b.stock || 0) - Number(b.reservedQty || 0));
+          return { ...b, availableStock: available };
+        })
+        .filter((b: any) => b.availableStock > 0);
+
+      const totalBranchStock = availableBatches.reduce((sum, b) => sum + b.availableStock, 0);
+      const fefoBatch = availableBatches.length > 0 ? availableBatches[0] : null;
+
+      // 4. Khớp đúng đơn vị quy cách theo mã vạch vừa quét (hỗ trợ chuẩn hóa 12/13 chữ số UPC-A/EAN-13)
       let matchedUnit = null;
       if (Array.isArray(medicine.units)) {
-        matchedUnit = medicine.units.find((u: any) => u.barcode === cleanBarcode) || null;
+        matchedUnit =
+          medicine.units.find((u: any) => searchCodes.includes(String(u?.barcode || '').trim())) || null;
       }
 
       return {
@@ -3624,9 +3778,10 @@ export class MedicineService implements OnModuleInit {
           ...medicine,
           id: medId,
           _id: medId,
+          stock: totalBranchStock,
           totalBranchStock,
         },
-        batches,
+        batches: availableBatches,
         fefoBatch,
         totalBranchStock,
         matchedUnit,
