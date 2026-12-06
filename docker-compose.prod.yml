@@ -250,6 +250,14 @@ services:
     <<: *backend-common
     container_name: wdp301-orders
     command: node dist/apps/orders-service/main.js
+    environment:
+      <<: *backend-env
+      # Giữ V8 heap ở mức 512MB (0.5GB), dưới ngưỡng container memory limit (640m) để tránh Linux OOM Killer
+      NODE_OPTIONS: "--max-old-space-size=512"
+    deploy:
+      resources:
+        limits:
+          memory: 640m
 
   # 7. AI Service — self-hosted, no third-party API (Pre-built image)
   ai-service:
