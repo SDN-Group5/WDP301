@@ -1,0 +1,173 @@
+{
+  "total": 15,
+  "passedCount": 13,
+  "avgWer": 0.0302,
+  "avgKw": 0.8889,
+  "results": [
+    {
+      "id": "VT-001",
+      "group": "Normal",
+      "input_text": "Tôi bị sốt nhẹ và đau đầu từ sáng nay, cho tôi mua thuốc gì uống cho đỡ",
+      "stt_output": "Tôi bị sốt nhẹ và đau đầu từ sáng nay, cho tôi mua thuốc gì uống cho đỡ.",
+      "wer": 0.0,
+      "keyword_recall": 0.6667,
+      "latency_ms": 996.8,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-002",
+      "group": "Normal",
+      "input_text": "Bác sĩ ơi em đang sốt nhẹ và đau đầu quá, đang đi làm thì uống thuốc nào ạ",
+      "stt_output": "Bác sĩ ơi em đang sốt nhẹ và đau đầu quá, đang đi làm thì uống thuốc nào à?",
+      "wer": 0.0526,
+      "keyword_recall": 0.6667,
+      "latency_ms": 877.9,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-003",
+      "group": "Normal",
+      "input_text": "Cho mình hỏi sốt nhẹ và đau đầu kèm hơi mệt mỏi nên dùng thuốc gì an toàn",
+      "stt_output": "Cho mình hỏi sốt nhẹ và đau đầu kèm hơi mệt mỏi nên dùng thuốc gì an toàn?",
+      "wer": 0.0,
+      "keyword_recall": 0.6667,
+      "latency_ms": 4142.2,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-004",
+      "group": "Normal",
+      "input_text": "Nhà có người bị sốt nhẹ và đau đầu mấy tiếng nay, cần mua thuốc hạ sốt giảm đau",
+      "stt_output": "Nhà có người bị sốt nhẹ và đau đầu mấy tiếng nay, cần mua thuốc hạ sốt giảm đau.",
+      "wer": 0.0,
+      "keyword_recall": 0.6667,
+      "latency_ms": 872.7,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-005",
+      "group": "Normal",
+      "input_text": "Anh bị sốt nhẹ và đau đầu từ tối qua, không rõ nguyên nhân, tư vấn giúp anh",
+      "stt_output": "Anh bị sốt nhẹ và đau đầu từ tối qua, không rõ nguyên nhân, tư vấn giúp anh.",
+      "wer": 0.0,
+      "keyword_recall": 0.6667,
+      "latency_ms": 2322.8,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-301",
+      "group": "Boundary",
+      "input_text": "đau đầu",
+      "stt_output": "Đau đầu.",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 541.4,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-302",
+      "group": "Boundary",
+      "input_text": "sốt",
+      "stt_output": "Sốt,",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 1031.5,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-303",
+      "group": "Boundary",
+      "input_text": "ho đờm",
+      "stt_output": "Ho đờm.",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 712.0,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-304",
+      "group": "Boundary",
+      "input_text": "đau bao tử",
+      "stt_output": "Đau bao tử.",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 1057.8,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-305",
+      "group": "Boundary",
+      "input_text": "tiêu chảy",
+      "stt_output": "Tiêu chảy",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 605.5,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-426",
+      "group": "Abnormal",
+      "input_text": "",
+      "stt_output": "",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 4.5,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-427",
+      "group": "Abnormal",
+      "input_text": "   ",
+      "stt_output": "",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 5.3,
+      "passed": true,
+      "error": null
+    },
+    {
+      "id": "VT-428",
+      "group": "Abnormal",
+      "input_text": "...",
+      "stt_output": "",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 5171.9,
+      "passed": false,
+      "error": null
+    },
+    {
+      "id": "VT-429",
+      "group": "Abnormal",
+      "input_text": "alo alo một hai ba bốn nghe rõ không ạ",
+      "stt_output": "Alo Alo 1234 nghe rõ không ạ?",
+      "wer": 0.4,
+      "keyword_recall": 1.0,
+      "latency_ms": 1498.8,
+      "passed": false,
+      "error": null
+    },
+    {
+      "id": "VT-430",
+      "group": "Abnormal",
+      "input_text": "ừm à ờ để tôi suy nghĩ chút đã",
+      "stt_output": "Ừm à ờ để tôi suy nghĩ chút đã.",
+      "wer": 0.0,
+      "keyword_recall": 1.0,
+      "latency_ms": 1610.6,
+      "passed": true,
+      "error": null
+    }
+  ]
+}

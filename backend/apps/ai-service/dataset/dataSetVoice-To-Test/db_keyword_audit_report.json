@@ -1,0 +1,565 @@
+{
+  "mongo_total": 2334,
+  "qdrant_total": 2334,
+  "unique_categories": 130,
+  "top_categories": [
+    [
+      "Vitamin & Khoáng chất",
+      275
+    ],
+    [
+      "Thuốc bôi ngoài da",
+      261
+    ],
+    [
+      "Thuốc trị tiểu đường",
+      196
+    ],
+    [
+      "Thuốc tiểu đường",
+      163
+    ],
+    [
+      "Thuốc dị ứng",
+      154
+    ],
+    [
+      "Thuốc đặt âm đạo",
+      54
+    ],
+    [
+      "Thuốc trị rối loạn cương dương",
+      50
+    ],
+    [
+      "Thuốc tim mạch, Huyết áp",
+      44
+    ],
+    [
+      "Thuốc nội tiết tố",
+      43
+    ],
+    [
+      "Thuốc tiêu hóa",
+      39
+    ],
+    [
+      "Thuốc trị bệnh tuyến tiền liệt",
+      39
+    ],
+    [
+      "Giảm đau, hạ sốt",
+      34
+    ],
+    [
+      "Thuốc kháng nấm",
+      28
+    ],
+    [
+      "Thuốc trị mụn",
+      27
+    ],
+    [
+      "Thuốc sát khuẩn",
+      26
+    ],
+    [
+      "Thuốc dạ dày, tiêu hóa",
+      25
+    ],
+    [
+      "Thực phẩm chức năng",
+      22
+    ],
+    [
+      "Thuốc tim mạch",
+      21
+    ],
+    [
+      "Thuốc kháng sinh",
+      14
+    ],
+    [
+      "Thuốc trị giun sán",
+      14
+    ],
+    [
+      "Cao xoa",
+      14
+    ],
+    [
+      "Thuốc kháng viêm",
+      13
+    ],
+    [
+      "Thuốc lợi tiểu",
+      13
+    ],
+    [
+      "Thuốc kháng virus",
+      12
+    ],
+    [
+      "Dầu nóng, xoa bóp",
+      12
+    ],
+    [
+      "Thuốc tránh thai",
+      12
+    ],
+    [
+      "Thuốc xương khớp",
+      12
+    ],
+    [
+      "Thuốc trị táo bón",
+      12
+    ],
+    [
+      "Miếng dán giảm đau",
+      12
+    ],
+    [
+      "Thuốc trị ho cảm",
+      12
+    ],
+    [
+      "Thuốc trị bệnh thận",
+      12
+    ],
+    [
+      "Thuốc tiêu hoá",
+      12
+    ],
+    [
+      "Thuốc giãn cơ",
+      12
+    ],
+    [
+      "Thuốc giảm đau hạ sốt",
+      12
+    ],
+    [
+      "Thuốc chống trầm cảm",
+      12
+    ],
+    [
+      "Thuốc trị bệnh tuyến giáp",
+      12
+    ],
+    [
+      "Thuốc tăng cường sức đề kháng",
+      12
+    ],
+    [
+      "Siro trị sổ mũi",
+      12
+    ],
+    [
+      "Thuốc trị hen suyễn",
+      12
+    ],
+    [
+      "Siro bổ",
+      12
+    ]
+  ],
+  "drug_classifications": [
+    [
+      "COMMON_SUPPLEMENT",
+      1395
+    ],
+    [
+      "PRESCRIPTION_ANTIBIOTIC",
+      929
+    ],
+    [
+      "NORMAL",
+      3
+    ],
+    [
+      "NON_PRESCRIPTION",
+      3
+    ],
+    [
+      "PRESCRIPTION",
+      2
+    ],
+    [
+      "PRESCRIPTION_DRUG",
+      2
+    ]
+  ],
+  "top_dosage_forms": [
+    [
+      "Viên nén",
+      612
+    ],
+    [
+      "Viên nén bao phim",
+      386
+    ],
+    [
+      "Viên nang",
+      175
+    ],
+    [
+      "Viên nang cứng",
+      95
+    ],
+    [
+      "Siro",
+      74
+    ],
+    [
+      "Kem",
+      72
+    ],
+    [
+      "Thuốc mỡ",
+      64
+    ],
+    [
+      "Viên nang mềm",
+      63
+    ],
+    [
+      "Dung dịch",
+      55
+    ],
+    [
+      "Dung dịch uống",
+      51
+    ],
+    [
+      "Dạng kem",
+      48
+    ],
+    [
+      "Dung dịch tiêm",
+      40
+    ],
+    [
+      "Viên nén phóng thích kéo dài",
+      36
+    ],
+    [
+      "Gel",
+      34
+    ],
+    [
+      "N/A",
+      31
+    ],
+    [
+      "Dung dịch dùng ngoài",
+      30
+    ],
+    [
+      "Nhũ tương (Gel)",
+      27
+    ],
+    [
+      "Kem bôi da",
+      24
+    ],
+    [
+      "Viên nén đặt âm đạo",
+      18
+    ],
+    [
+      "Dung dịch nhỏ",
+      18
+    ],
+    [
+      "Kem / Gel bôi ngoài",
+      16
+    ],
+    [
+      "Viên nén bao đường",
+      14
+    ],
+    [
+      "Hỗn dịch uống",
+      12
+    ],
+    [
+      "Viên đặt",
+      12
+    ],
+    [
+      "Hỗn dịch xịt mũi",
+      11
+    ]
+  ],
+  "anomalies_summary": {
+    "empty_indications": 48,
+    "generic_placeholder_indications": 274,
+    "short_or_ascii_names": 3,
+    "nbsp_or_html_chars": 77,
+    "rx_labeled_as_COMMON_SUPPLEMENT": 361
+  },
+  "samples": {
+    "empty_indications": [
+      {
+        "mongo_id": "6a2226325c7da3137a16ca1d",
+        "name": "Kem bôi da Pesancidin Medipharco điều trị viêm nang lông, vết thương nhiễm trùng, áp xe, vết bỏng (15g)",
+        "category": "Thuốc bôi ngoài da",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21fb415c7da3137a16c930",
+        "name": "Thuốc EzinAPC Ampharco điều trị viêm mũi dị ứng, mề đay mạn tính (10 vỉ x 10 viên)",
+        "category": "Thuốc dị ứng",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21a9a84f7acd1b57259761",
+        "name": "Cao dán Salonpas Diclofenac Patch Hisamitsu giảm đau, kháng viêm đau cơ, đau vai (15 gói x 2 miếng)",
+        "category": "Miếng dán giảm đau",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21c1be41f118e29cf91e4e",
+        "name": "Thuốc tiêm Toujeo Solostar 300U/ml Sanofi điều trị đái tháo đường (5 cây)",
+        "category": "Thuốc trị tiểu đường",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a22098f5c7da3137a16c94e",
+        "name": "Thuốc Isotisun 20 Medisun điều trị các dạng mụn trứng cá nặng, mụn trứng cá dạng nang bọc (3 vỉ x 10 viên)",
+        "category": "Thuốc trị mụn",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a2226325c7da3137a16ca0c",
+        "name": "Gel bôi da Potriolac 15g TW2 điều trị tại chỗ bệnh vảy vùng da đầu",
+        "category": "Thuốc bôi ngoài da",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6ac2440bb9cbe8d0f42062d9",
+        "name": "Thuốc kháng sinh Augmentin 1g GSK (Hộp 2 vỉ x 7 viên)",
+        "category": "Kháng sinh",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a22098f5c7da3137a16c951",
+        "name": "Thuốc Zoacnel-20 DaviPharm điều trị bệnh trứng cá (3 vỉ x 10 viên)",
+        "category": "Thuốc trị mụn",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a2226325c7da3137a16ca4c",
+        "name": "Kem bôi ngoài da Dermovate Cream GSK điều trị vẩy nến, viêm da, lichen phẳng (15g)",
+        "category": "Thuốc bôi ngoài da",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21fb415c7da3137a16c922",
+        "name": "Thuốc Fexo Boston 60 điều trị viêm mũi dị ứng theo mùa, mày đay mạn tính vô căn (3 vỉ x 10 viên)",
+        "category": "Thuốc dị ứng",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21c11e41f118e29cf91d7b",
+        "name": "Viên đặt âm đạo Lacves Farmaprim điều trị viêm âm đạo (2 vỉ x 5 viên)",
+        "category": "Thuốc đặt âm đạo",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21ae823f850e1d8be5e930",
+        "name": "Thuốc Trixlazi DaviPharm bổ sung canxi, magnesi, kẽm và Vitamin D3 (3 vỉ x 10 viên)",
+        "category": "Bổ xương khớp",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21ae523f850e1d8be5e908",
+        "name": "Thuốc Calcid Soft cung cấp Calci và Vitamin D, giúp xương chắc khỏe (10 vỉ x 10 viên)",
+        "category": "Thuốc xương khớp",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a2226325c7da3137a16ca0b",
+        "name": "Kem bôi da MedSkin FUSI 2% DHG Pharma điều trị nhiễm trùng ngoài da (10g)",
+        "category": "Thuốc bôi ngoài da",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21c1be41f118e29cf91e3d",
+        "name": "Thuốc Glumerif 2 DHG điều trị bệnh đái tháo đường típ 2 (3 vỉ x 10 viên)",
+        "category": "Thuốc trị tiểu đường",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6ac2440bb9cbe8d0f42062da",
+        "name": "Thuốc giảm đau chống viêm Voltaren 50mg Novartis (Hộp 10 vỉ x 10 viên)",
+        "category": "Kháng viêm - Giảm đau",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21fb415c7da3137a16c926",
+        "name": "Thuốc Loratadine 10Mg Thành Nam điều trị viêm mũi dị ứng, viêm kết mạc dị ứng (10 vỉ x 10 viên)",
+        "category": "Thuốc dị ứng",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a22098f5c7da3137a16c94a",
+        "name": "Kem trị mụn Acnes Medical Cream điều trị mụn sưng đỏ, đau (18g)",
+        "category": "Thuốc trị mụn",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21c12b41f118e29cf91d96",
+        "name": "Dung dịch rửa phụ khoa Gyno Care HBN Pharma diệt khuẩn, khử mùi, phụ trị viêm nhiễm phụ khoa (50g)",
+        "category": "Dung dịch vệ sinh phụ nữ",
+        "indications": ""
+      },
+      {
+        "mongo_id": "6a21aee93f850e1d8be5e991",
+        "name": "Viên nang cứng Lelocin 5 Celogen điều trị chứng đau nửa đầu (3 vỉ x 10 viên)",
+        "category": "Thuốc trị đau nửa đầu",
+        "indications": ""
+      }
+    ],
+    "short_or_ascii_names": [
+      {
+        "mongo_id": "6a8951d853a872212d6b39e5",
+        "name": "LACOSAMIDE",
+        "category": "Thuốc kê đơn"
+      },
+      {
+        "mongo_id": "6a8951d853a872212d6b39e1",
+        "name": "Glimepiride",
+        "category": "Thuốc kê đơn"
+      },
+      {
+        "mongo_id": "6a8951d853a872212d6b39e2",
+        "name": "anti itch",
+        "category": "Thuốc không kê đơn"
+      }
+    ],
+    "rx_labeled_as_COMMON_SUPPLEMENT": [
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dad8",
+        "name": "Geminor M 2Mg Vỉ 15 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353db46",
+        "name": "Vildamac M 50/500Mg Vỉ 15 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a21b1f53f850e1d8be5eb48",
+        "name": "Thuốc Postinor 1 Gedeon dùng tránh thai khẩn cấp trong vòng 72 giờ sau giao hợp (1 viên)",
+        "category": "Thuốc tránh thai",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353db31",
+        "name": "Af Kit Vỉ 4 Combikit Viên",
+        "category": "Kháng sinh",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353db09",
+        "name": "Istamet G Ir 50/500/2Mg Vỉ 10 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dacc",
+        "name": "Dynaglipt M Forte Vỉ 10 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353db4e",
+        "name": "Zoryl Mv 2Mg Vỉ 15 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dbce",
+        "name": "Telma Ct 40/6.25Mg Vỉ 15 Viên",
+        "category": "Thuốc tim mạch, Huyết áp",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d37486279a2673085ee23",
+        "name": "Obimet SR 500mg (Vỉ 15 viên)",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353db66",
+        "name": "Natrilam 1.5/5Mg Vỉ 10 Viên",
+        "category": "Thuốc tim mạch, Huyết áp",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dad4",
+        "name": "Glimda Mv 2Mg Vỉ 10 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dae1",
+        "name": "Vogs Gm 2/0.2/500Mg Vỉ 15 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353da91",
+        "name": "Diapride M 2Mg Vỉ 15 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dc3e",
+        "name": "Zoryl 2Mg Vỉ 15 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a2226325c7da3137a16c982",
+        "name": "Kem bôi da Cafunten Medipharco điều trị các bệnh nấm (10g)",
+        "category": "Thuốc bôi ngoài da",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dc38",
+        "name": "Zifi 200Mg Vỉ 10 Viên",
+        "category": "Kháng sinh",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d37486279a2673085ee8b",
+        "name": "Canditral SB 130mg (Vỉ 10 viên)",
+        "category": "Thuốc kháng nấm",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353dc1b",
+        "name": "Cetapin Xr 500Mg Vỉ 20 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d37486279a2673085ee10",
+        "name": "Istamet XR 500mg (Vỉ 15 viên)",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      },
+      {
+        "mongo_id": "6a9d3e39a8d50c4ac353db08",
+        "name": "Istamet D Ir 5/50/500Mg Vỉ 7 Viên",
+        "category": "Thuốc tiểu đường",
+        "drug_classification": "COMMON_SUPPLEMENT"
+      }
+    ]
+  }
+}

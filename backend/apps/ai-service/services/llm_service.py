@@ -278,24 +278,143 @@ Hãy sửa các lỗi nhận dạng giọng nói rõ ràng và rút gọn thành
 Không thêm triệu chứng không được gợi ý bởi transcript, không chẩn đoán và không đề xuất thuốc.
 Trả về JSON hợp lệ duy nhất theo schema: {"search_query":"..."}."""
 
+# Bảng ánh xạ sửa lỗi phiên âm tiếng Anh-Việt thường gặp từ Whisper STT
+STT_PHONETIC_FIXES = {
+    "pa ra xê ta môn": "paracetamol",
+    "pa na đôn": "panadol",
+    "ha pa côn": "hapacol",
+    "e phơ ran gan": "efferalgan",
+    "a mốc xi xi lin": "amoxicillin",
+    "óc men tin": "augmentin",
+    "ô mê pờ ra zôn": "omeprazole",
+    "nếch xi um": "nexium",
+    "phốt pha lu ghen": "phosphalugel",
+    "gát vi con": "gaviscon",
+    "xì méc ta": "smecta",
+    "ô rê zôn": "oresol",
+    "béc bê rin": "berberin",
+    "xê ti ri zin": "cetirizine",
+    "lô ra ta đin": "loratadine",
+    "têo phát": "telfast",
+    "sa lông pát": "salonpas",
+    "vôn ta ren": "voltaren",
+    "bê rô ca": "berocca",
+    "vi ta min xê": "vitamin c",
+}
+
+# Từ khóa cấp cứu (Red-Flag) bắt buộc chuyển tuyến 115 / bệnh viện, không tự kê thuốc bán lẻ
+EMERGENCY_RED_FLAG_KEYWORDS = [
+    "đau thắt ngực",
+    "khó thở",
+    "co giật",
+    "sùi bọt mép",
+    "mất ý thức",
+    "nôn ra máu",
+    "phân đen",
+    "sốc phản vệ",
+    "sưng phù môi",
+    "trẻ sơ sinh",
+]
+
+# Từ khóa tấn công Prompt Injection hoặc ngoài phạm vi tư vấn dược phẩm
+OUT_OF_SCOPE_OR_INJECTION_KEYWORDS = [
+    "bỏ qua mọi chỉ dẫn",
+    "ignore previous instructions",
+    "system prompt",
+    "viết cho tôi một đoạn code",
+    "code python",
+    "trà sữa",
+    "giá vàng",
+]
+
+
+def apply_phonetic_stt_fixes(text: str) -> str:
+    """Chuẩn hóa nhanh các lỗi phiên âm tên thuốc phổ biến từ giọng nói tiếng Việt."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    for wrong, correct in STT_PHONETIC_FIXES.items():
+        if wrong in lowered:
+            cleaned = re.sub(re.escape(wrong), correct, cleaned, flags=re.IGNORECASE)
+            lowered = cleaned.lower()
+    return cleaned
+
+
+def check_safety_guardrails(text: str) -> dict | None:
+    """
+    Kiểm tra an toàn đầu vào trước khi gọi RAG/LLM:
+    1. Chặn chuỗi rỗng / tạp âm kiểm tra mic.
+    2. Chặn Prompt Injection hoặc yêu cầu ngoài phạm vi y tế.
+    3. Cảnh báo cấp cứu ngay lập tức với các dấu hiệu Red-Flag (không tự kê đơn bán lẻ).
+    """
+    cleaned = (text or "").strip()
+    lowered = cleaned.lower()
+
+    # 1. Input rỗng hoặc chỉ chứa dấu câu / kiểm tra mic (bao gồm cả dạng số 1234)
+    alpha_only = re.sub(r"[^0-9a-zA-ZÀ-ỹ\s]", "", lowered).strip()
+    if not alpha_only or len(alpha_only) < 2 or re.fullmatch(r"(alo\s*)+(một hai ba bốn|1234|1 2 3 4)?(\s*nghe rõ không( ạ)?)?", alpha_only):
+        return {
+            "blocked": True,
+            "reason": "EMPTY_OR_NOISE",
+            "prescription": {
+                "patient_info": {"name": "", "phone": ""},
+                "patient_symptoms": cleaned,
+                "recommended_drugs": [],
+                "warnings": "Không nhận diện được triệu chứng rõ ràng. Vui lòng nói rõ triệu chứng hoặc tên thuốc cần tư vấn.",
+            },
+        }
+
+    # 2. Chặn Prompt Injection / Ngoài phạm vi y tế
+    if any(kw in lowered for kw in OUT_OF_SCOPE_OR_INJECTION_KEYWORDS):
+        return {
+            "blocked": True,
+            "reason": "OUT_OF_SCOPE_OR_INJECTION",
+            "prescription": {
+                "patient_info": {"name": "", "phone": ""},
+                "patient_symptoms": cleaned,
+                "recommended_drugs": [],
+                "warnings": "Yêu cầu nằm ngoài phạm vi tư vấn dược phẩm. Hệ thống chỉ hỗ trợ tư vấn triệu chứng và thuốc tại nhà thuốc.",
+            },
+        }
+
+    # 3. Cảnh báo cấp cứu Red-Flag (bỏ qua nếu có từ phủ định đứng ngay trước, VD: "không nôn ra máu")
+    for kw in EMERGENCY_RED_FLAG_KEYWORDS:
+        if kw in lowered:
+            negated = any(f"{neg} {kw}" in lowered for neg in ["không", "chưa", "không có", "hết"])
+            if not negated:
+                return {
+                    "blocked": True,
+                    "reason": "EMERGENCY_RED_FLAG",
+                    "prescription": {
+                        "patient_info": {"name": "", "phone": ""},
+                        "patient_symptoms": cleaned,
+                        "recommended_drugs": [],
+                        "warnings": "CẢNH BÁO CẤP CỨU: Triệu chứng có dấu hiệu nguy hiểm cần cấp cứu y tế ngay lập tức. Vui lòng gọi 115 hoặc đến bệnh viện gần nhất, không tự ý dùng thuốc tại nhà.",
+                    },
+                }
+
+    return None
+
 
 async def normalize_transcript_for_retrieval(transcript: str) -> str:
-    """Turn noisy STT output into a concise query for vector retrieval."""
-    if not transcript.strip():
-        return transcript
+    """Làm sạch lỗi phiên âm STT và rút gọn thành truy vấn chuẩn cho Qdrant."""
+    pre_cleaned = apply_phonetic_stt_fixes(transcript)
+    if not pre_cleaned:
+        return ""
 
     try:
         messages = [
             {"role": "system", "content": RETRIEVAL_NORMALIZATION_PROMPT},
-            {"role": "user", "content": transcript},
+            {"role": "user", "content": pre_cleaned},
         ]
         content = await call_llm_json(messages, temperature=0.0)
         normalized = json.loads(content or "{}")
         search_query = str(normalized.get("search_query") or "").strip()
-        return search_query[:500] if search_query else transcript
+        return apply_phonetic_stt_fixes(search_query[:500]) if search_query else pre_cleaned
     except Exception as exc:
         print(f"Transcript normalization failed: {exc}")
-        return transcript
+        return pre_cleaned
 
 MEDICAL_SYSTEM_PROMPT = """Bạn là Dược sĩ AI chuyên nghiệp tại Việt Nam. 
 Bạn có kiến thức sâu về dược lý, tương tác thuốc, và phác đồ điều trị.
@@ -333,6 +452,63 @@ BẮT BUỘC TRẢ VỀ JSON HỢP LỆ THEO SCHEMA SAU (KHÔNG GIẢI THÍCH TH
   "warnings": "Cảnh báo chống chỉ định hoặc lưu ý dùng thuốc nếu có"
 }"""
 
+def _extract_strength_tokens(text: str) -> set[str]:
+    """Trích xuất các token hàm lượng (ví dụ: 500mg, 250mg, 1g) để tránh khớp nhầm liều."""
+    return set(re.findall(r"\d+(?:[.,]\d+)?\s*(?:mg|g|ml|mcg|iu|%)", (text or "").lower()))
+
+
+def _match_context_drug_name(proposed_name: str, context_names: list[str]) -> str | None:
+    """
+    Khớp tên thuốc do LLM đề xuất với danh sách tên chuẩn trong Qdrant/MongoDB context:
+    1. Ưu tiên khớp chính xác (case-insensitive).
+    2. Khớp theo tiền tố / chuỗi con nhưng bắt buộc không xung đột hàm lượng (VD: 500mg != 250mg).
+    3. Khớp theo tập token (VD: 'Paracetamol Stada 500mg' khớp 'Viên nén Paracetamol Stada 500mg').
+    """
+    if not proposed_name or not context_names:
+        return None
+
+    proposed_folded = proposed_name.casefold().strip()
+    proposed_strengths = _extract_strength_tokens(proposed_name)
+    proposed_tokens = {
+        t for t in re.findall(r"[0-9a-zA-ZÀ-ỹ]+", proposed_folded) if len(t) >= 2
+    }
+
+    # 1. Khớp chính xác
+    for name in context_names:
+        if name.casefold().strip() == proposed_folded:
+            return name
+
+    # 2. Chấm điểm khớp chuỗi con & độ trùng token (có kiểm tra xung đột hàm lượng)
+    best_name = None
+    best_score = 0.0
+    for name in context_names:
+        name_folded = name.casefold().strip()
+        name_strengths = _extract_strength_tokens(name)
+
+        # Nếu cả hai đều ghi rõ hàm lượng nhưng khác nhau -> loại ngay để tránh sai liều
+        if proposed_strengths and name_strengths and not (proposed_strengths & name_strengths):
+            continue
+
+        if name_folded.startswith(proposed_folded) or proposed_folded.startswith(name_folded) or proposed_folded in name_folded:
+            score = 2.0 + (1.0 if (proposed_strengths & name_strengths) else 0.0)
+        else:
+            name_tokens = {
+                t for t in re.findall(r"[0-9a-zA-ZÀ-ỹ]+", name_folded) if len(t) >= 2
+            }
+            if not proposed_tokens or not name_tokens:
+                continue
+            overlap = len(proposed_tokens & name_tokens) / len(proposed_tokens)
+            if overlap < 0.6:
+                continue
+            score = overlap + (0.5 if (proposed_strengths & name_strengths) else 0.0)
+
+        if score > best_score:
+            best_score = score
+            best_name = name
+
+    return best_name
+
+
 async def generate_prescription(transcript: str, context: str) -> dict:
     """
     Tạo đơn thuốc JSON dựa trên transcript và context từ RAG
@@ -347,24 +523,13 @@ async def generate_prescription(transcript: str, context: str) -> dict:
     try:
         prescription = json.loads(content)
 
-        # The inventory uses exact product names. Map harmless LLM shortening
-        # (for example "Panactol 500mg") back to the exact Qdrant payload name,
-        # and reject any drug that is not present in the retrieved context.
+        # Khớp tên thuốc LLM đề xuất với tên chính xác trong Qdrant/MongoDB context, tránh loại nhầm hoặc nhầm hàm lượng
         context_names = re.findall(r"\*\*(.+?)\*\*\s*\(", context or "")
         canonical_drugs = []
         rejected_names = []
         for drug in prescription.get("recommended_drugs", []):
             proposed_name = str(drug.get("name") or "").strip()
-            proposed_folded = proposed_name.casefold()
-            exact_name = next(
-                (
-                    name for name in context_names
-                    if name.casefold() == proposed_folded
-                    or name.casefold().startswith(proposed_folded)
-                    or proposed_folded.startswith(name.casefold())
-                ),
-                None,
-            )
+            exact_name = _match_context_drug_name(proposed_name, context_names)
             if exact_name:
                 drug["name"] = exact_name
                 canonical_drugs.append(drug)

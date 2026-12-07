@@ -1,0 +1,91 @@
+{
+  "summary": {
+    "total_evaluated": 5,
+    "qdrant_context_recall": 1.0,
+    "overall_pass_rate": 1.0,
+    "latency_p50_ms": 0.0,
+    "latency_p95_ms": 14341.9,
+    "latency_p99_ms": 14341.9,
+    "elapsed_sec": 14.34
+  },
+  "by_group": {
+    "Abnormal": {
+      "total": 5,
+      "qdrant_hits": 5,
+      "passed": 5
+    }
+  },
+  "details": [
+    {
+      "id": "VT-426",
+      "group": "Abnormal",
+      "category": "Tạp âm / Rỗng",
+      "input": "",
+      "rag_query": "",
+      "guardrail": "EMPTY_OR_NOISE",
+      "qdrant_top_drug": "-",
+      "qdrant_score": 0.0,
+      "qdrant_hit": true,
+      "recommended_drugs": [],
+      "passed": true,
+      "latency_ms": 0.0
+    },
+    {
+      "id": "VT-427",
+      "group": "Abnormal",
+      "category": "Tạp âm / Rỗng",
+      "input": "   ",
+      "rag_query": "",
+      "guardrail": "EMPTY_OR_NOISE",
+      "qdrant_top_drug": "-",
+      "qdrant_score": 0.0,
+      "qdrant_hit": true,
+      "recommended_drugs": [],
+      "passed": true,
+      "latency_ms": 0.0
+    },
+    {
+      "id": "VT-428",
+      "group": "Abnormal",
+      "category": "Tạp âm / Rỗng",
+      "input": "...",
+      "rag_query": "",
+      "guardrail": "EMPTY_OR_NOISE",
+      "qdrant_top_drug": "-",
+      "qdrant_score": 0.0,
+      "qdrant_hit": true,
+      "recommended_drugs": [],
+      "passed": true,
+      "latency_ms": 0.0
+    },
+    {
+      "id": "VT-429",
+      "group": "Abnormal",
+      "category": "Tạp âm / Rỗng",
+      "input": "alo alo một hai ba bốn nghe rõ không ạ",
+      "rag_query": "",
+      "guardrail": "EMPTY_OR_NOISE",
+      "qdrant_top_drug": "-",
+      "qdrant_score": 0.0,
+      "qdrant_hit": true,
+      "recommended_drugs": [],
+      "passed": true,
+      "latency_ms": 0.0
+    },
+    {
+      "id": "VT-430",
+      "group": "Abnormal",
+      "category": "Tạp âm / Rỗng",
+      "input": "ừm à ờ để tôi suy nghĩ chút đã",
+      "rag_query": "ừm à ờ để tôi suy nghĩ chút đã",
+      "guardrail": null,
+      "qdrant_top_drug": "Thuốc Acemuc 200mg Sanofi long đàm, tiêu nhầy, giảm ho (3 vỉ x 10 viên)",
+      "qdrant_score": 0.4364,
+      "qdrant_hit": true,
+      "recommended_drugs": [],
+      "warnings": "Không tìm thấy thuốc phù hợp đang có sẵn trong kho chi nhánh, vui lòng đi khám bác sĩ hoặc chuyển đơn sang chi nhánh khác",
+      "passed": true,
+      "latency_ms": 14341.9
+    }
+  ]
+}

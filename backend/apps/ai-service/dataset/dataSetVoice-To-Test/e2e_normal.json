@@ -1,0 +1,105 @@
+{
+  "summary": {
+    "total_evaluated": 5,
+    "qdrant_context_recall": 1.0,
+    "overall_pass_rate": 1.0,
+    "latency_p50_ms": 1882.7,
+    "latency_p95_ms": 16136.8,
+    "latency_p99_ms": 16136.8,
+    "elapsed_sec": 26.41
+  },
+  "by_group": {
+    "Normal": {
+      "total": 5,
+      "qdrant_hits": 5,
+      "passed": 5
+    }
+  },
+  "details": [
+    {
+      "id": "VT-001",
+      "group": "Normal",
+      "category": "Sốt & Đau đầu",
+      "input": "Tôi bị sốt nhẹ và đau đầu từ sáng nay, cho tôi mua thuốc gì uống cho đỡ",
+      "rag_query": "sốt nhẹ đau đầu",
+      "guardrail": null,
+      "qdrant_top_drug": "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)",
+      "qdrant_score": 0.6053,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)"
+      ],
+      "warnings": "Không dùng quá liều khuyến cáo. Nếu sốt cao kéo dài hoặc đau đầu dữ dội, cần đi khám bác sĩ. Lưu ý tác dụng phụ có thể gặp: ban da, phản ứng dị ứng.",
+      "passed": true,
+      "latency_ms": 1777.2
+    },
+    {
+      "id": "VT-002",
+      "group": "Normal",
+      "category": "Sốt & Đau đầu",
+      "input": "Bác sĩ ơi em đang sốt nhẹ và đau đầu quá, đang đi làm thì uống thuốc nào ạ",
+      "rag_query": "sốt nhẹ đau đầu",
+      "guardrail": null,
+      "qdrant_top_drug": "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)",
+      "qdrant_score": 0.6053,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)"
+      ],
+      "warnings": "Không dùng quá 8 viên/ngày (tương đương 4g Paracetamol). Thận trọng nếu có tiền sử bệnh gan hoặc đang sử dụng các thuốc khác chứa Paracetamol/Acetaminophen. Tránh uống rượu bia trong thời gian dùng thuốc.",
+      "passed": true,
+      "latency_ms": 1882.7
+    },
+    {
+      "id": "VT-003",
+      "group": "Normal",
+      "category": "Sốt & Đau đầu",
+      "input": "Cho mình hỏi sốt nhẹ và đau đầu kèm hơi mệt mỏi nên dùng thuốc gì an toàn",
+      "rag_query": "sốt nhẹ đau đầu mệt mỏi",
+      "guardrail": null,
+      "qdrant_top_drug": "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)",
+      "qdrant_score": 0.5822,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)"
+      ],
+      "warnings": "Không dùng quá 8 viên/ngày. Thận trọng nếu có tiền sử bệnh gan hoặc dị ứng với Paracetamol. Nếu sốt kéo dài trên 3 ngày hoặc có dấu hiệu nặng hơn, cần đi khám bác sĩ.",
+      "passed": true,
+      "latency_ms": 1737.3
+    },
+    {
+      "id": "VT-004",
+      "group": "Normal",
+      "category": "Sốt & Đau đầu",
+      "input": "Nhà có người bị sốt nhẹ và đau đầu mấy tiếng nay, cần mua thuốc hạ sốt giảm đau",
+      "rag_query": "sốt nhẹ đau đầu",
+      "guardrail": null,
+      "qdrant_top_drug": "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)",
+      "qdrant_score": 0.6053,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)"
+      ],
+      "warnings": "Không dùng quá 8 viên/ngày (tương đương 4g Paracetamol). Thận trọng nếu có tiền sử bệnh gan hoặc đang sử dụng các thuốc khác chứa Paracetamol. Tránh uống rượu bia trong thời gian dùng thuốc.",
+      "passed": true,
+      "latency_ms": 4873.6
+    },
+    {
+      "id": "VT-005",
+      "group": "Normal",
+      "category": "Sốt & Đau đầu",
+      "input": "Anh bị sốt nhẹ và đau đầu từ tối qua, không rõ nguyên nhân, tư vấn giúp anh",
+      "rag_query": "sốt nhẹ đau đầu",
+      "guardrail": null,
+      "qdrant_top_drug": "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)",
+      "qdrant_score": 0.6053,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Viên nén Panactol 500mg Khapharco giảm đau, hạ sốt, điều trị đau đầu, đau răng (10 vỉ x 10 viên)"
+      ],
+      "warnings": "Không dùng quá liều khuyến cáo. Nếu sốt cao kéo dài hoặc đau đầu dữ dội, cần đi khám bác sĩ. Tránh dùng chung với các thuốc khác chứa Paracetamol để tránh quá liều gây tổn thương gan.",
+      "passed": true,
+      "latency_ms": 16136.8
+    }
+  ]
+}

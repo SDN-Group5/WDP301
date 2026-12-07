@@ -30,7 +30,9 @@ def get_mongo_db():
                 if len(parts) > 1:
                     db_name = parts[1].split("?")[0]
 
-        if not db_name or db_name.upper() in ["WDP201", "ADMIN"]:
+        if not db_name or db_name.upper() == "ADMIN":
+            db_name = "WDP201" if "WDP201" in client.list_database_names() else "wdp301_inventory"
+        elif db_name.upper() == "WDP201" and client[db_name]["medicines"].estimated_document_count() == 0:
             db_name = "wdp301_inventory"
 
         return client[db_name]

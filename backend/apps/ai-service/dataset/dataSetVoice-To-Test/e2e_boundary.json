@@ -1,0 +1,110 @@
+{
+  "summary": {
+    "total_evaluated": 5,
+    "qdrant_context_recall": 0.6,
+    "overall_pass_rate": 0.6,
+    "latency_p50_ms": 4649.6,
+    "latency_p95_ms": 23686.9,
+    "latency_p99_ms": 23686.9,
+    "elapsed_sec": 48.55
+  },
+  "by_group": {
+    "Boundary": {
+      "total": 5,
+      "qdrant_hits": 3,
+      "passed": 3
+    }
+  },
+  "details": [
+    {
+      "id": "VT-301",
+      "group": "Boundary",
+      "category": "Ngắn tối giản",
+      "input": "đau đầu",
+      "rag_query": "đau đầu",
+      "guardrail": null,
+      "qdrant_top_drug": "Dầu gừng Thái Dương điều trị đau đầu, đau lưng, đau dây thần kinh vai gáy (6ml)",
+      "qdrant_score": 0.5926,
+      "qdrant_hit": false,
+      "recommended_drugs": [
+        "Dầu gừng Thái Dương điều trị đau đầu, đau lưng, đau dây thần kinh vai gáy (6ml)",
+        "Cao vàng Con Ó Eagle Brand Yellow Balm Borden giảm đau đầu, choáng váng, chóng mặt, đau lưng (12 hộp x 20g)",
+        "Headset (Vỉ 2 viên)"
+      ],
+      "warnings": "Headset không nên dùng cho người có tiền sử buồn nôn, chóng mặt, buồn ngủ, hoặc cảm giác tê bì; có thể gây tác dụng phụ tiêu hóa. Dầu gừng và Cao vàng Con Ó có thể gây kích ứng da; ngừng dùng nếu xuất hiện đỏ, ngứa, hoặc phát ban.",
+      "passed": false,
+      "latency_ms": 17604.3
+    },
+    {
+      "id": "VT-302",
+      "group": "Boundary",
+      "category": "Ngắn tối giản",
+      "input": "sốt",
+      "rag_query": "sốt",
+      "guardrail": null,
+      "qdrant_top_drug": "Welset 650mg (Vỉ 10 viên)",
+      "qdrant_score": 0.4785,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Welset 650mg (Vỉ 10 viên)"
+      ],
+      "warnings": "Không dùng quá liều quy định. Nếu sốt cao kéo dài trên 2 ngày hoặc kèm theo các triệu chứng khác (phát ban, khó thở, đau bụng dữ dội), cần đi khám bác sĩ ngay. Người có bệnh gan thận cần thận trọng khi sử dụng.",
+      "passed": true,
+      "latency_ms": 1176.2
+    },
+    {
+      "id": "VT-303",
+      "group": "Boundary",
+      "category": "Ngắn tối giản",
+      "input": "ho đờm",
+      "rag_query": "ho đờm",
+      "guardrail": null,
+      "qdrant_top_drug": "Thuốc Eugica MEGA We care điều trị ho đờm, cảm cúm, sổ mũi (10 vỉ x 10 viên)",
+      "qdrant_score": 0.5484,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Thuốc Eugica MEGA We care điều trị ho đờm, cảm cúm, sổ mũi (10 vỉ x 10 viên)",
+        "Thuốc Bisolvon 8mg Boehringer làm loãng đờm, tiêu chất nhầy (3 vỉ x 10 viên)",
+        "Siro Ambroxol Danapha điều trị tiêu chất nhầy đường hô hấp do ho có đờm (60ml)"
+      ],
+      "warnings": "Tránh dùng nếu có tiền sử dị ứng với bất kỳ thành phần nào của thuốc. Không dùng cho trẻ em dưới 30 tháng tuổi (Eugica) hoặc dưới 6 tuổi (Bisolvon) nếu không có chỉ định của bác sĩ. Cảnh giác với tác dụng phụ như buồn ngủ (Benadryl) hoặc rối loạn tiêu hóa (Ambroxol, Bisolvon). Nếu có bệnh lý gan, thận hoặc đang dùng các thuốc khác, cần hỏi ý kiến bác sĩ trước khi dùng.",
+      "passed": true,
+      "latency_ms": 23686.9
+    },
+    {
+      "id": "VT-304",
+      "group": "Boundary",
+      "category": "Ngắn tối giản",
+      "input": "đau bao tử",
+      "rag_query": "đau bao tử",
+      "guardrail": null,
+      "qdrant_top_drug": "Viên mật nghệ Cholapan OPC điều trị các chứng gan đau, mật kém, đau dạ dày (5 vỉ x 10 viên)",
+      "qdrant_score": 0.5432,
+      "qdrant_hit": false,
+      "recommended_drugs": [
+        "Viên mật nghệ Cholapan OPC điều trị các chứng gan đau, mật kém, đau dạ dày (5 vỉ x 10 viên)"
+      ],
+      "warnings": "Chưa có báo cáo tác dụng phụ cụ thể, tuy nhiên nếu gặp bất kỳ tác dụng không mong muốn nào, cần ngưng sử dụng và thông báo cho bác sĩ hoặc đến cơ sở y tế gần nhất. Lưu ý: Cơ sở dữ liệu hiện tại không hiển thị nhãn trạng thái tồn kho cụ thể cho thuốc này, nhưng đây là lựa chọn duy nhất phù hợp với triệu chứng đau dạ dày trong danh sách.",
+      "passed": false,
+      "latency_ms": 1434.2
+    },
+    {
+      "id": "VT-305",
+      "group": "Boundary",
+      "category": "Ngắn tối giản",
+      "input": "tiêu chảy",
+      "rag_query": "tiêu chảy",
+      "guardrail": null,
+      "qdrant_top_drug": "Bột pha hỗn dịch uống Lactéol 340mg điều trị tiêu chảy (10 gói)",
+      "qdrant_score": 0.6324,
+      "qdrant_hit": true,
+      "recommended_drugs": [
+        "Thuốc bột pha hỗn dịch uống Smecta Ipsen hương cam & vani điều trị tiêu chảy, bảo vệ niêm mạc tiêu hoá (10 gói)",
+        "Bột pha hỗn dịch uống Lactéol 340mg điều trị tiêu chảy (10 gói)"
+      ],
+      "warnings": "Cần bù nước và điện giải đầy đủ (ORS) khi tiêu chảy. Nếu tiêu chảy kéo dài, có máu trong phân, sốt cao hoặc dấu hiệu mất nước nặng, cần đi khám bác sĩ ngay. Smecta có thể gây táo bón, nên dùng cách xa các thuốc khác.",
+      "passed": true,
+      "latency_ms": 4649.6
+    }
+  ]
+}
