@@ -109,12 +109,10 @@ from fastapi.staticfiles import StaticFiles
 app.include_router(prescription.router)
 app.include_router(forecast.router)
 
-# Mount static directories for sample prescriptions and uploads
+# Tạo thư mục static mặc định nếu chưa tồn tại để luôn mount /static an toàn trong container mới
 static_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "static"))
-if os.path.exists(static_dir):
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
-else:
-    print(f"Warning: static directory {static_dir} not found!")
+os.makedirs(static_dir, exist_ok=True)
+app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
 @app.get("/")
 def read_root():
