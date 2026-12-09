@@ -98,8 +98,20 @@ async def transcribe_audio(audio_file: UploadFile) -> str:
                 )
 
                 if response.status_code == 200:
-                    text = post_process_stt_text(response.json().get("text", ""))
+                    res_json = response.json()
+                    text = post_process_stt_text(res_json.get("text", ""))
                     if text:
+                        from services.token_usage_service import record_token_usage
+                        usage = res_json.get("usage") or {}
+                        record_token_usage(
+                            provider="groq",
+                            model="whisper-large-v3",
+                            prompt_tokens=usage.get("prompt_tokens", 0),
+                            completion_tokens=usage.get("completion_tokens", 0),
+                            total_tokens=usage.get("total_tokens"),
+                            operation="stt_audio",
+                            allow_zero_tokens=True,
+                        )
                         return text
                 else:
                     print(f"Groq Whisper cảnh báo ({response.status_code}): {response.text[:200]}")
@@ -142,18 +154,30 @@ async def _transcribe_with_gemini(content: bytes, mime_type: str, google_key: st
         "generationConfig": {"temperature": 0.0}
     }
     # Danh sách model Google hỗ trợ chuyển giọng nói thành văn bản
-    models_to_try = ["gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash"]
+    models_to_try = ["gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"]
     async with httpx.AsyncClient(timeout=30.0) as client:
         for model in models_to_try:
             try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={google_key}"
                 res = await client.post(url, json=payload, headers={"Content-Type": "application/json"})
                 if res.status_code == 200:
-                    candidates = res.json().get("candidates", [])
+                    res_json = res.json()
+                    candidates = res_json.get("candidates", [])
                     if candidates:
                         text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
                         if "chuỗi rỗng" in text.lower() or "không nghe rõ" in text.lower() or "tạp âm" in text.lower():
                             return ""
+                        from services.token_usage_service import record_token_usage
+                        meta = res_json.get("usageMetadata") or {}
+                        record_token_usage(
+                            provider="gemini",
+                            model=model,
+                            prompt_tokens=meta.get("promptTokenCount", 0),
+                            completion_tokens=meta.get("candidatesTokenCount", 0),
+                            total_tokens=meta.get("totalTokenCount"),
+                            operation="stt_audio",
+                            allow_zero_tokens=True,
+                        )
                         return text
             except Exception as e:
                 print(f"[STT Service] Google Direct {model} loi: {e}")

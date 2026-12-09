@@ -147,9 +147,21 @@ async def get_embedding(text: str) -> list[float]:
                 timeout=20.0,
             )
             response.raise_for_status()
+            res_json = response.json()
+            billed_tokens = (res_json.get("meta") or {}).get("billed_units", {}).get("input_tokens", 0)
+            if billed_tokens:
+                from services.token_usage_service import record_token_usage
+                record_token_usage(
+                    provider="cohere",
+                    model=EMBEDDING_MODEL,
+                    prompt_tokens=int(billed_tokens),
+                    completion_tokens=0,
+                    total_tokens=int(billed_tokens),
+                    operation="embedding",
+                )
             vector = [
                 float(value)
-                for value in response.json()["embeddings"]["float"][0]
+                for value in res_json["embeddings"]["float"][0]
             ]
     except RAGServiceUnavailable:
         raise

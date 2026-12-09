@@ -3,6 +3,17 @@ from groq import AsyncGroq
 import json
 import re
 import httpx
+from services.token_usage_service import record_token_usage
+
+def _parse_int_header(headers, key: str) -> int | None:
+    """Đọc giá trị số nguyên an toàn từ HTTP response headers."""
+    val = headers.get(key) if headers else None
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
 
 def get_groq_client() -> AsyncGroq:
     key = os.getenv("GROQ_API_KEY") or os.getenv("EXPO_PUBLIC_GROQ_API_KEY")
@@ -67,9 +78,29 @@ async def call_deepseek_json(messages: list[dict], temperature: float = 0.2) -> 
                 if res.status_code == 200:
                     data = res.json()
                     content = data["choices"][0]["message"]["content"]
+                    usage = data.get("usage") or {}
+                    record_token_usage(
+                        provider="deepseek",
+                        model=model,
+                        prompt_tokens=usage.get("prompt_tokens", 0),
+                        completion_tokens=usage.get("completion_tokens", 0),
+                        total_tokens=usage.get("total_tokens"),
+                        operation="llm_chat",
+                        rate_limit_limit_tokens=_parse_int_header(res.headers, "x-ratelimit-limit-tokens"),
+                        rate_limit_remaining_tokens=_parse_int_header(res.headers, "x-ratelimit-remaining-tokens"),
+                        rate_limit_reset=res.headers.get("x-ratelimit-reset-tokens"),
+                    )
                     print(f"[AI Chatbot] DeepSeek API ({model}) phan hoi thanh cong!", flush=True)
                     return content
                 else:
+                    record_token_usage(
+                        provider="deepseek",
+                        model=model,
+                        operation="llm_chat",
+                        status="error",
+                        error_code=res.status_code,
+                        error_type=f"HTTP {res.status_code}",
+                    )
                     errors.append(f"DeepSeek ({model}) HTTP {res.status_code}: {res.text}")
         except Exception as exc:
             errors.append(f"DeepSeek ({model}) exception: {exc}")
@@ -105,23 +136,36 @@ async def call_llm_json(messages: list[dict], temperature: float = 0.1) -> str:
             try:
                 print(f"[AI Service] Thu Groq API (model: {model})...", flush=True)
                 groq_client = get_groq_client()
-                response = await groq_client.chat.completions.create(
+                raw_resp = await groq_client.chat.completions.with_raw_response.create(
                     model=model,
                     messages=groq_messages,
                     temperature=temperature,
                     response_format={"type": "json_object"}
                 )
+                response = raw_resp.parse()
                 content = response.choices[0].message.content
                 if content:
+                    usage = getattr(response, "usage", None)
+                    record_token_usage(
+                        provider="groq",
+                        model=model,
+                        prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
+                        completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
+                        total_tokens=getattr(usage, "total_tokens", None) if usage else None,
+                        operation="llm_json",
+                        rate_limit_limit_tokens=_parse_int_header(raw_resp.headers, "x-ratelimit-limit-tokens"),
+                        rate_limit_remaining_tokens=_parse_int_header(raw_resp.headers, "x-ratelimit-remaining-tokens"),
+                        rate_limit_reset=raw_resp.headers.get("x-ratelimit-reset-tokens"),
+                    )
                     print(f"[AI Service] Groq ({model}) phan hoi thanh cong!", flush=True)
                     return content
             except Exception as exc:
                 errors.append(f"Groq ({model}) exception: {exc}")
 
-    # 2. Fallback sang Google Gemini (Ưu tiên gemini-3.5-flash & gemini-3.7-flash hoạt động ổn định, kèm fallback 3.8)
+    # 2. Fallback sang Google Gemini (Ưu tiên gemini-3-flash-preview đang hoạt động ổn định)
     google_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if google_key and len(google_key) > 10:
-        models_gemini = ["gemini-3.5-flash", "gemini-3.7-flash", "gemini-3.8-flash"]
+        models_gemini = ["gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"]
         for g_model in models_gemini:
             try:
                 print(f"[AI Service] Goi Google Gemini API (model: {g_model})...", flush=True)
@@ -154,7 +198,8 @@ async def call_llm_json(messages: list[dict], temperature: float = 0.1) -> str:
                 async with httpx.AsyncClient(timeout=25.0) as client:
                     res = await client.post(url, json=payload, headers={"Content-Type": "application/json"})
                     if res.status_code == 200:
-                        candidates = res.json().get("candidates", [])
+                        res_json = res.json()
+                        candidates = res_json.get("candidates", [])
                         if candidates:
                             content = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
                             clean_msg = content.strip()
@@ -162,9 +207,26 @@ async def call_llm_json(messages: list[dict], temperature: float = 0.1) -> str:
                                 clean_msg = re.sub(r"^```[a-zA-Z]*\n?", "", clean_msg)
                                 clean_msg = re.sub(r"\n?```$", "", clean_msg).strip()
                             if clean_msg:
+                                meta = res_json.get("usageMetadata") or {}
+                                record_token_usage(
+                                    provider="gemini",
+                                    model=g_model,
+                                    prompt_tokens=meta.get("promptTokenCount", 0),
+                                    completion_tokens=meta.get("candidatesTokenCount", 0),
+                                    total_tokens=meta.get("totalTokenCount"),
+                                    operation="llm_json",
+                                )
                                 print(f"[AI Service] Google Gemini ({g_model}) phan hoi thanh cong!", flush=True)
                                 return clean_msg
                     else:
+                        record_token_usage(
+                            provider="gemini",
+                            model=g_model,
+                            operation="llm_json",
+                            status="error",
+                            error_code=res.status_code,
+                            error_type=f"HTTP {res.status_code}",
+                        )
                         print(f"[AI Service] Gemini {g_model} bao loi ({res.status_code}): {res.text[:300]}", flush=True)
                         errors.append(f"Gemini {g_model} HTTP {res.status_code}: {res.text[:200]}")
             except Exception as exc:
@@ -189,14 +251,27 @@ async def call_llm_json(messages: list[dict], temperature: float = 0.1) -> str:
             try:
                 print(f"[AI Service] Thu Groq API (model: {model})...", flush=True)
                 groq_client = get_groq_client()
-                response = await groq_client.chat.completions.create(
+                raw_resp = await groq_client.chat.completions.with_raw_response.create(
                     model=model,
                     messages=groq_messages,
                     temperature=temperature,
                     response_format={"type": "json_object"}
                 )
+                response = raw_resp.parse()
                 content = response.choices[0].message.content
                 if content:
+                    usage = getattr(response, "usage", None)
+                    record_token_usage(
+                        provider="groq",
+                        model=model,
+                        prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
+                        completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
+                        total_tokens=getattr(usage, "total_tokens", None) if usage else None,
+                        operation="llm_json",
+                        rate_limit_limit_tokens=_parse_int_header(raw_resp.headers, "x-ratelimit-limit-tokens"),
+                        rate_limit_remaining_tokens=_parse_int_header(raw_resp.headers, "x-ratelimit-remaining-tokens"),
+                        rate_limit_reset=raw_resp.headers.get("x-ratelimit-reset-tokens"),
+                    )
                     print(f"[AI Service] Groq ({model}) phan hoi thanh cong!", flush=True)
                     return content
             except Exception as exc:
@@ -224,6 +299,15 @@ async def call_llm_json(messages: list[dict], temperature: float = 0.1) -> str:
                 if res.status_code == 200:
                     data = res.json()
                     content = data["choices"][0]["message"]["content"]
+                    usage = data.get("usage") or {}
+                    record_token_usage(
+                        provider="openrouter",
+                        model="deepseek/deepseek-chat",
+                        prompt_tokens=usage.get("prompt_tokens", 0),
+                        completion_tokens=usage.get("completion_tokens", 0),
+                        total_tokens=usage.get("total_tokens"),
+                        operation="llm_json",
+                    )
                     print("[AI Service] OpenRouter phan hoi thanh cong!", flush=True)
                     return content
                 else:

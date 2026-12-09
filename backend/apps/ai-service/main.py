@@ -16,9 +16,10 @@ if os.path.exists(_backend_env):
 else:
     load_dotenv()
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from routers import prescription, forecast
+from routers import prescription, forecast, token_usage
+from services.token_usage_service import ensure_token_usage_indexes, set_request_actor
 from scripts.index_from_mongo import main as index_db
 from qdrant_client import QdrantClient
 
@@ -106,8 +107,32 @@ app.add_middleware(
 
 from fastapi.staticfiles import StaticFiles
 
+from urllib.parse import unquote
+
+
+@app.middleware("http")
+async def attach_ai_actor_context(request: Request, call_next):
+    """Gắn thông tin người dùng từ API Gateway vào ContextVar để ghi log tiêu thụ token."""
+    raw_name = request.headers.get("x-user-name") or ""
+    set_request_actor(
+        user_id=request.headers.get("x-user-id"),
+        user_name=unquote(raw_name) if raw_name else None,
+        user_role=request.headers.get("x-user-role"),
+        branch_id=request.headers.get("x-branch-id"),
+        endpoint=request.url.path,
+    )
+    return await call_next(request)
+
+
+@app.on_event("startup")
+def init_token_usage_indexes_on_startup():
+    """Khởi tạo index cho collection log token lúc startup."""
+    ensure_token_usage_indexes()
+
+
 app.include_router(prescription.router)
 app.include_router(forecast.router)
+app.include_router(token_usage.router)
 
 # Tạo thư mục static mặc định nếu chưa tồn tại để luôn mount /static an toàn trong container mới
 static_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "static"))
